@@ -255,3 +255,9 @@ All notable changes to this project will be documented in this file.
 🛠 Fixes
 
 - Fixed the card list synchronization: cards are no longer lost or replaced without asking.
+
+### [0.8.3-beta.8] - 2026-12-02
+
+🛠 Fixes
+
+- Fixed the card list synchronization: a card protocol detected by the application no longer raises a conflict, a server copy taken in part is never replaced without asking, a server copy of the previous ident is ignored, and the headless console repeats a failed choice.
