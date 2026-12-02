@@ -78,6 +78,17 @@ pub struct ReplacedCards {
     pub removed: Vec<String>,
     /// Numbers that stay but were linked to another physical card (ICCID).
     pub relinked: Vec<String>,
+    /// What the replacement changed, card by card, for the user to see.
+    pub changes: Vec<CardChange>,
+}
+
+/// One card the server copy added, changed or removed.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct CardChange {
+    pub number: String,
+    pub name: Option<String>,
+    /// `added`, `updated` or `removed`.
+    pub change: &'static str,
 }
 
 /// Replaces the local card list by the server copy and records `state` with
@@ -139,8 +150,15 @@ fn merge_synced_cards(
         .filter(|number| !cards.contains_key(*number))
         .cloned()
         .collect();
+    let mut changes: Vec<CardChange> = Vec::new();
     for number in &removed {
-        config.cards.remove(number);
+        if let Some(card) = config.cards.remove(number) {
+            changes.push(CardChange {
+                number: number.clone(),
+                name: card.name,
+                change: "removed",
+            });
+        }
     }
     // An entry that cannot be taken does not stay in its local form either:
     // kept, it could hold an ICCID the copy gives to another number.
@@ -176,6 +194,25 @@ fn merge_synced_cards(
             skip(&mut *config, &number);
             skipped = true;
             continue;
+        }
+        let name = synced.name.clone();
+        let change = match config.cards.get(&number) {
+            None => Some("added"),
+            Some(existing)
+                if existing.iccid != synced.iccid
+                    || existing.name != synced.name
+                    || existing.t_protocol != synced.t_protocol =>
+            {
+                Some("updated")
+            }
+            Some(_) => None,
+        };
+        if let Some(change) = change {
+            changes.push(CardChange {
+                number: number.clone(),
+                name,
+                change,
+            });
         }
         match config.cards.get_mut(&number) {
             Some(existing) => {
@@ -214,7 +251,16 @@ fn merge_synced_cards(
         state.partial = true;
     }
     config.sync = Some(state);
-    (ReplacedCards { removed, relinked }, updated)
+    // In card number order, the removed ones among the others.
+    changes.sort_by(|a, b| a.number.cmp(&b.number));
+    (
+        ReplacedCards {
+            removed,
+            relinked,
+            changes,
+        },
+        updated,
+    )
 }
 
 /// Keeps the list following the server copy across a change the application

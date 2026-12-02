@@ -40,6 +40,28 @@ const SYNC_TOPIC: &str = "sync";
 /// Frontend event carrying the conflict to resolve, or `null` once there is none.
 const CONFLICT_EVENT: &str = "cards-sync-conflict";
 
+/// Frontend event carrying what the synchronization is doing: `state` is
+/// `idle`, `checking`, `switching`, `in_sync`, `taken`, `sent`, `conflict` or
+/// `failed`.
+const STATUS_EVENT: &str = "cards-sync-status";
+
+/// The last status, replayed to a freshly loaded frontend.
+static STATUS: Mutex<Option<serde_json::Value>> = Mutex::new(None);
+
+/// Tells the frontend what the synchronization is doing and keeps it for a replay.
+fn emit_status(status: serde_json::Value) {
+    *lock(&STATUS) = Some(status.clone());
+    if let Some(app) = crate::global_app_handle::get_app_handle() {
+        if let Err(e) = app.emit(STATUS_EVENT, status) {
+            log::error!("emit '{}' failed: {:?}", STATUS_EVENT, e);
+        }
+    }
+}
+
+fn emit_state(state: &str) {
+    emit_status(serde_json::json!({ "state": state }));
+}
+
 /// The server copy as it arrives on the `sync` topic.
 #[derive(Deserialize, Clone, Debug)]
 struct ServerCopy {
@@ -127,11 +149,15 @@ pub fn on_app_connack() {
     OWN_REV.store(0, Ordering::SeqCst);
     *lock(&LINK) = None;
     lock(&PUSHED).clear();
+    // Until the server answers; one without the feature never does, and the
+    // frontend gives up waiting on its own.
+    emit_state("checking");
 }
 
 /// The app connection is down: a change made now waits for the next one.
 pub fn on_app_offline() {
     *lock(&LINK) = None;
+    emit_state("idle");
 }
 
 /// The app ident or the server address was changed: a conflict raised under
@@ -142,6 +168,8 @@ pub fn on_identity_change() {
     *lock(&LINK) = None;
     lock(&PUSHED).clear();
     clear_conflict();
+    // The list of the new ident is read on the connection that follows.
+    emit_state("switching");
 }
 
 /// What to do about a server copy.
@@ -300,10 +328,19 @@ async fn process(client: &AsyncClient, log_header: &str, server: ServerCopy) {
         decision
     );
     match decision {
-        Decision::Nothing => clear_conflict(),
+        Decision::Nothing => {
+            clear_conflict();
+            emit_in_sync(cards.len());
+        }
         Decision::InSync => {
             save_state(log_header, &server).await;
             clear_conflict();
+            if own {
+                // The server took the list published from here.
+                emit_status(serde_json::json!({ "state": "sent", "cards": cards.len() }));
+            } else {
+                emit_in_sync(cards.len());
+            }
         }
         // A failure is logged inside; the next server copy decides again.
         // Either way an older conflict is superseded by this copy.
@@ -311,12 +348,23 @@ async fn process(client: &AsyncClient, log_header: &str, server: ServerCopy) {
             let _ = apply_server_copy(log_header, server, false).await;
             clear_conflict();
         }
+        // The answer to the publish reports the outcome; a failed one does here.
         Decision::Push(rev) => {
-            let _ = push(client, log_header, rev).await;
+            if let Err(e) = push(client, log_header, rev).await {
+                emit_failed(&e);
+            }
             clear_conflict();
         }
         Decision::Conflict => raise_conflict(log_header, server, cards.len()),
     }
+}
+
+fn emit_in_sync(cards: usize) {
+    emit_status(serde_json::json!({ "state": "in_sync", "cards": cards }));
+}
+
+fn emit_failed(message: &str) {
+    emit_status(serde_json::json!({ "state": "failed", "message": message }));
 }
 
 /// Records the server copy as the one the local list is in sync with.
@@ -351,10 +399,10 @@ async fn apply_server_copy(
         // The server sends the cards when its hash differs from the reported
         // one; a list changed here after the report gets an answer without.
         log::error!("{} [SYNC] status=take_failed reason=no_cards", log_header);
-        return Err(
-            "the server copy came without its card list; it is sent again on the next connection"
-                .to_string(),
-        );
+        let message =
+            "the server copy came without its card list; it is sent again on the next connection";
+        emit_failed(message);
+        return Err(message.to_string());
     };
     let count = cards.len();
     let state = SyncState {
@@ -373,7 +421,9 @@ async fn apply_server_copy(
         Ok(replaced) => replaced,
         Err(e) => {
             log::error!("{} [SYNC] status=take_failed err={}", log_header, e);
-            return Err(format!("cannot replace the card list: {e}"));
+            let message = format!("cannot replace the card list: {e}");
+            emit_failed(&message);
+            return Err(message);
         }
     };
     log::info!(
@@ -384,6 +434,11 @@ async fn apply_server_copy(
         replaced.removed.len(),
         replaced.relinked.len()
     );
+    emit_status(serde_json::json!({
+        "state": "taken",
+        "cards": count,
+        "changes": replaced.changes,
+    }));
     // Same follow-up as a card removed or saved from the window. A number
     // linked to another physical card must not stay served by the previous
     // one: its session ends too, and the rescan below starts the right one.
@@ -518,6 +573,10 @@ pub fn emit_current() {
         None => serde_json::Value::Null,
     };
     emit_conflict(payload);
+    let status = lock(&STATUS).clone();
+    if let Some(status) = status {
+        emit_status(status);
+    }
 }
 
 fn clear_conflict() {
@@ -540,6 +599,7 @@ fn raise_conflict(log_header: &str, server: ServerCopy, local_cards: usize) {
     let payload = conflict_json(&server, local_cards);
     *lock(&PENDING) = Some(server);
     emit_conflict(payload);
+    emit_state("conflict");
     if crate::headless::requested() && !ASKING.swap(true, Ordering::SeqCst) {
         async_runtime::spawn(async move {
             loop {
