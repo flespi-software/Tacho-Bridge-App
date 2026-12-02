@@ -68,6 +68,16 @@ pub struct SyncState {
     /// `cards_sync::cards_hash` of the list at that moment: a different hash
     /// of the current list means it was changed locally since.
     pub hash: String,
+    /// Hash of the list after changes the application made on top of `hash`
+    /// by itself (a T protocol read off a card): a list with this hash was
+    /// not changed by the user. Older versions ignore the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_hash: Option<String>,
+    /// The server copy of `rev` had entries that could not be taken, so the
+    /// list is not that copy and must not replace it unasked. Older versions
+    /// ignore the key and ask as well: `hash` is the hash of the stored list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 /// A damaged `sync:` section reads as "never synchronized" instead of failing

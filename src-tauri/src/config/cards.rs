@@ -229,6 +229,8 @@ where
         }
     };
 
+    // Writers here are the application itself, never the user's edit.
+    let synced_before = super::sync::synced_hash(&config);
     let Some(card) = config.cards.get_mut(card_number) else {
         log::debug!("mutate_card_config: unknown card_number {}", card_number);
         return CardMutation::UnknownCard;
@@ -239,6 +241,7 @@ where
         return CardMutation::Unchanged;
     }
     let updated = card.clone();
+    super::sync::follow_own_change(&mut config, &synced_before);
 
     if let Err(e) = save_config(&config_path, &config) {
         log::error!("mutate_card_config: failed to save config: {}", e);

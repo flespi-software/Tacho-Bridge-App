@@ -262,6 +262,8 @@ mod tests {
                 rev: 5,
                 updated: 0,
                 hash: "aa".to_string(),
+                own_hash: None,
+                partial: false,
             });
             save_config(&path, &cfg).expect("save");
         };

@@ -611,13 +611,21 @@ recorded one; the server copy: its revision is not the recorded one):
 | unchanged, or no cards and never synchronized | changed | take the server copy |
 | changed | changed | ask the user |
 | unchanged | unchanged | ask the user (the hashes differ although neither side counts as changed, e.g. a server that lost its copy and counted up to the same revision again) |
+| changed by the application itself (a `t_protocol` read off a card) | unchanged | publish the local list |
+| changed by the application itself | changed | take the server copy |
+
+The recorded revision belongs to one ident on one server: after the app ident
+or the server address is changed the list counts as never synchronized.
 
 The question is shown in the window, or on the console of a headless run
 started from a terminal; a run without either keeps the local list and logs
 the conflict. A server copy that came without `cards` (the list was changed
 here after the settings report) cannot be taken: until the next connection
 only the local list can be chosen. Before the local list is replaced, the
-config is copied to `config.yaml.before-sync`.
+config is copied to `config.yaml.before-sync` when the user chose it and to
+`config.yaml.before-sync.auto` otherwise. A server copy with entries TBA
+cannot use (an invalid card number, an ICCID linked twice) is taken without
+them, and the user is asked before the shortened list replaces that copy.
 
 ### Log fetch (`fetch_logs`)
 

@@ -21,7 +21,7 @@
 //! use and the conflict is logged.
 
 // ───── Std Lib ─────
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 // ───── External Crates ─────
@@ -65,6 +65,18 @@ static PENDING: Mutex<Option<ServerCopy>> = Mutex::new(None);
 /// the answer to an own publish from a change made by somebody else, and keeps
 /// a list the server did not take from being published in a loop.
 static PUSHED: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+
+/// Highest revision among the answers to own publishes taken on the current
+/// connection: an answer overtaken by a later one is recognized by it.
+static OWN_REV: AtomicU64 = AtomicU64::new(0);
+
+/// Counts app connections and identity changes: a server copy is acted on
+/// only under the count it arrived with.
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// Set between an identity change and the next app connection: what still
+/// arrives on `sync` meanwhile is about the previous ident or server.
+static MUTED: AtomicBool = AtomicBool::new(false);
 
 /// A console question is open (headless run): one at a time.
 static ASKING: AtomicBool = AtomicBool::new(false);
@@ -110,6 +122,9 @@ pub fn report_json() -> serde_json::Value {
 
 /// A new app connection: whether its server synchronizes is not known yet.
 pub fn on_app_connack() {
+    EPOCH.fetch_add(1, Ordering::SeqCst);
+    MUTED.store(false, Ordering::SeqCst);
+    OWN_REV.store(0, Ordering::SeqCst);
     *lock(&LINK) = None;
     lock(&PUSHED).clear();
 }
@@ -122,6 +137,8 @@ pub fn on_app_offline() {
 /// The app ident or the server address was changed: a conflict raised under
 /// the previous one is about another card list.
 pub fn on_identity_change() {
+    EPOCH.fetch_add(1, Ordering::SeqCst);
+    MUTED.store(true, Ordering::SeqCst);
     *lock(&LINK) = None;
     lock(&PUSHED).clear();
     clear_conflict();
@@ -146,7 +163,26 @@ enum Decision {
 /// list did when its hash is not the recorded one, the server copy did when
 /// its revision is not the recorded one. A list that was never synchronized
 /// counts as changed when it has cards, and the server copy always does then.
+/// A list the application changed by itself (`own_hash`) goes to a server
+/// that did not change and gives way to one that did: nobody is asked about
+/// a change nobody made. After a server copy that could be taken only in part
+/// (`partial`) the local list never replaces that copy unasked.
 fn decide(
+    local_hash: &str,
+    local_empty: bool,
+    base: Option<&SyncState>,
+    server_rev: u64,
+    server_hash: &str,
+) -> Decision {
+    let decision = decide_by_change(local_hash, local_empty, base, server_rev, server_hash);
+    let partial = base.is_some_and(|base| base.partial);
+    match decision {
+        Decision::Push(rev) if partial && rev > 0 => Decision::Conflict,
+        decision => decision,
+    }
+}
+
+fn decide_by_change(
     local_hash: &str,
     local_empty: bool,
     base: Option<&SyncState>,
@@ -168,6 +204,13 @@ fn decide(
         None => !local_empty,
     };
     let server_changed = base.is_none_or(|base| base.rev != server_rev);
+    if base.is_some_and(|base| base.own_hash.as_deref() == Some(local_hash)) {
+        return if server_changed {
+            Decision::Take
+        } else {
+            Decision::Push(server_rev)
+        };
+    }
     match (local_changed, server_changed) {
         (false, true) => Decision::Take,
         (true, false) => Decision::Push(server_rev),
@@ -190,11 +233,25 @@ pub fn handle_publish(client: &AsyncClient, log_header: &str, topic: &str, paylo
             return true;
         }
     };
+    if MUTED.load(Ordering::SeqCst) {
+        log::info!(
+            "{} [SYNC] status=server_copy_skipped reason=identity_changed rev={}",
+            log_header,
+            server.rev
+        );
+        return true;
+    }
+    let epoch = EPOCH.load(Ordering::SeqCst);
     *lock(&LINK) = Some(client.clone());
     let client = client.clone();
     let log_header = log_header.to_string();
     async_runtime::spawn(async move {
         let _turn = TURN.lock().await;
+        // Waited for its turn across a reconnect or an identity change: the
+        // copy is about a connection that is gone.
+        if EPOCH.load(Ordering::SeqCst) != epoch {
+            return;
+        }
         process(&client, &log_header, server).await;
     });
     true
@@ -211,13 +268,13 @@ async fn process(client: &AsyncClient, log_header: &str, server: ServerCopy) {
     if own {
         // Answers are handled in their own tasks: one overtaken by the answer
         // to a later publish must not bring its revision back.
-        let recorded = crate::config::sync_state().map_or(0, |state| state.rev);
-        if recorded > server.rev {
+        let newest = OWN_REV.fetch_max(server.rev, Ordering::SeqCst);
+        if newest > server.rev {
             log::info!(
-                "{} [SYNC] status=server_copy_skipped reason=stale rev={} local_rev={}",
+                "{} [SYNC] status=server_copy_skipped reason=stale rev={} newest_rev={}",
                 log_header,
                 server.rev,
-                recorded
+                newest
             );
             return;
         }
@@ -251,7 +308,7 @@ async fn process(client: &AsyncClient, log_header: &str, server: ServerCopy) {
         // A failure is logged inside; the next server copy decides again.
         // Either way an older conflict is superseded by this copy.
         Decision::Take => {
-            let _ = apply_server_copy(log_header, server).await;
+            let _ = apply_server_copy(log_header, server, false).await;
             clear_conflict();
         }
         Decision::Push(rev) => {
@@ -268,6 +325,8 @@ async fn save_state(log_header: &str, server: &ServerCopy) {
         rev: server.rev,
         updated: server.updated,
         hash: server.hash.clone(),
+        own_hash: None,
+        partial: false,
     };
     if crate::config::sync_state().as_ref() == Some(&state) {
         return;
@@ -282,7 +341,12 @@ async fn save_state(log_header: &str, server: &ServerCopy) {
 
 /// Replaces the local list by the server copy and brings the card sessions
 /// in line with it. A failure is logged; its text is for the user.
-async fn apply_server_copy(log_header: &str, server: ServerCopy) -> Result<(), String> {
+/// `chosen`: the user asked for it in a conflict (see `replace_synced_cards`).
+async fn apply_server_copy(
+    log_header: &str,
+    server: ServerCopy,
+    chosen: bool,
+) -> Result<(), String> {
     let Some(cards) = server.cards else {
         // The server sends the cards when its hash differs from the reported
         // one; a list changed here after the report gets an answer without.
@@ -297,11 +361,14 @@ async fn apply_server_copy(log_header: &str, server: ServerCopy) -> Result<(), S
         rev: server.rev,
         updated: server.updated,
         hash: server.hash,
+        own_hash: None,
+        partial: false,
     };
-    let replaced =
-        async_runtime::spawn_blocking(move || crate::config::replace_synced_cards(cards, state))
-            .await
-            .unwrap_or_else(|e| Err(format!("blocking task failed: {e}")));
+    let replaced = async_runtime::spawn_blocking(move || {
+        crate::config::replace_synced_cards(cards, state, chosen)
+    })
+    .await
+    .unwrap_or_else(|e| Err(format!("blocking task failed: {e}")));
     let replaced = match replaced {
         Ok(replaced) => replaced,
         Err(e) => {
@@ -397,6 +464,11 @@ pub fn on_local_change() {
         if base.as_ref().is_some_and(|state| state.hash == hash) {
             return;
         }
+        if base.as_ref().is_some_and(|state| state.partial) {
+            // The next connection asks the user (see `decide`).
+            log::info!("[SYNC] status=push_held reason=partial_server_copy");
+            return;
+        }
         // A failure is logged inside; the next connection publishes it.
         let _ = push(&client, "sync |", base.map_or(0, |state| state.rev)).await;
     });
@@ -470,8 +542,18 @@ fn raise_conflict(log_header: &str, server: ServerCopy, local_cards: usize) {
     emit_conflict(payload);
     if crate::headless::requested() && !ASKING.swap(true, Ordering::SeqCst) {
         async_runtime::spawn(async move {
-            ask_until_answered().await;
-            ASKING.store(false, Ordering::SeqCst);
+            loop {
+                let answered = ask_until_answered().await;
+                ASKING.store(false, Ordering::SeqCst);
+                // A conflict raised while this task was finishing found the
+                // question still open and asked nobody: take it over.
+                if !answered || lock(&PENDING).is_none() {
+                    break;
+                }
+                if ASKING.swap(true, Ordering::SeqCst) {
+                    break;
+                }
+            }
         });
     }
 }
@@ -481,12 +563,13 @@ fn copy_id(server: &ServerCopy) -> (u64, String) {
     (server.rev, server.hash.clone())
 }
 
-/// Asks on the console about the open conflict until an answer is applied to
-/// the conflict it was given for, or there is nobody to ask.
-async fn ask_until_answered() {
+/// Asks on the console until no conflict is open: a choice that failed, or
+/// was made about a server copy replaced meanwhile, is asked again. Returns
+/// false when there is nobody to ask.
+async fn ask_until_answered() -> bool {
     loop {
         let Some(server) = lock(&PENDING).clone() else {
-            return;
+            return true;
         };
         let shown = copy_id(&server);
         let payload = conflict_json(&server, crate::config::synced_cards().len());
@@ -494,13 +577,11 @@ async fn ask_until_answered() {
             .await
             .unwrap_or(None);
         let Some(choice) = choice else {
-            return;
+            return false;
         };
         // A failure is logged inside and leaves the conflict open.
-        let _ = resolve(choice, Some(&shown)).await;
-        // Another server copy arrived while the question stood: ask about it.
-        if lock(&PENDING).as_ref().map(copy_id).as_ref() == Some(&shown) {
-            return;
+        if let Err(e) = resolve(choice, Some(&shown)).await {
+            println!("Not done: {e}.");
         }
     }
 }
@@ -565,7 +646,7 @@ async fn resolve(choice: Choice, shown: Option<&(u64, String)>) -> Result<(), St
     }
     let server_rev = server.rev;
     let outcome = match choice {
-        Choice::Server => apply_server_copy("sync |", server).await,
+        Choice::Server => apply_server_copy("sync |", server, true).await,
         Choice::Local => {
             // Bound first: the guard must not live across the publish.
             let link = lock(&LINK).clone();
@@ -617,6 +698,8 @@ mod tests {
             rev,
             updated: 0,
             hash: hash.to_string(),
+            own_hash: None,
+            partial: false,
         }
     }
 
@@ -664,6 +747,38 @@ mod tests {
         );
         // cards entered before the first synchronization against a stored copy
         assert_eq!(decide("b", false, None, 3, "a"), Decision::Conflict);
+    }
+
+    #[test]
+    fn a_list_changed_by_the_application_itself_never_asks() {
+        let own = SyncState {
+            own_hash: Some("b".to_string()),
+            ..base(5, "a")
+        };
+        // the server still holds the base revision: it learns the change
+        assert_eq!(decide("b", false, Some(&own), 5, "a"), Decision::Push(5));
+        // the server moved on: its copy is taken, as for an unchanged list
+        assert_eq!(decide("b", false, Some(&own), 6, "c"), Decision::Take);
+        // the user's edit on top of it is a change again
+        assert_eq!(decide("d", false, Some(&own), 6, "c"), Decision::Conflict);
+    }
+
+    #[test]
+    fn a_partly_taken_server_copy_is_never_replaced_unasked() {
+        let partial = SyncState {
+            partial: true,
+            ..base(5, "a")
+        };
+        // the user's edit, or the application's own change, on top of it
+        assert_eq!(decide("b", false, Some(&partial), 5, "s"), Decision::Conflict);
+        let own = SyncState {
+            own_hash: Some("b".to_string()),
+            ..partial.clone()
+        };
+        assert_eq!(decide("b", false, Some(&own), 5, "s"), Decision::Conflict);
+        // a server that moved on is followed, one that lost its copy gets the list
+        assert_eq!(decide("a", false, Some(&partial), 6, "c"), Decision::Take);
+        assert_eq!(decide("a", false, Some(&partial), 0, ""), Decision::Push(0));
     }
 
     #[test]

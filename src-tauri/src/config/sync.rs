@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 // ───── Local Modules ─────
 use super::cache::{cache_guard, load_config_to_cache};
 use super::store::{config_write_guard, get_config_path, load_config, save_config};
-use super::types::{is_valid_card_number, CardConfig, SyncState};
+use super::types::{is_valid_card_number, CardConfig, ConfigurationFile, SyncState};
 use crate::global_app_handle::emit_card_config_event;
 
 /// The synchronized part of a card entry: what links a physical card to its
@@ -81,14 +81,17 @@ pub struct ReplacedCards {
 }
 
 /// Replaces the local card list by the server copy and records `state` with
-/// it, in one write. The file as it was is kept next to it as
-/// `config.yaml.before-sync`, the copy before that one as
-/// `config.yaml.before-sync.old`. A card that stays keeps what this instance
-/// knows about it beyond the synchronized fields. Returns the numbers whose
-/// sessions the caller ends. Blocking disk I/O.
+/// it, in one write. The file as it was is kept next to it: as
+/// `config.yaml.before-sync` when the user chose the replacement (`chosen`),
+/// as `config.yaml.before-sync.auto` otherwise, so the list the dialog
+/// promised to keep outlives the replacements nobody was asked about. A card
+/// that stays keeps what this instance knows about it beyond the synchronized
+/// fields. Returns the numbers whose sessions the caller ends. Blocking disk
+/// I/O.
 pub fn replace_synced_cards(
     cards: SyncedCards,
-    mut state: SyncState,
+    state: SyncState,
+    chosen: bool,
 ) -> Result<ReplacedCards, String> {
     let config_path = get_config_path().map_err(|e| e.to_string())?;
     let _guard = config_write_guard();
@@ -98,17 +101,39 @@ pub fn replace_synced_cards(
         .file_name()
         .map(|name| name.to_os_string())
         .unwrap_or_default();
-    backup_name.push(".before-sync");
-    let backup_path = config_path.with_file_name(&backup_name);
-    backup_name.push(".old");
-    // A silent take right after a chosen one must not cost the user the list
-    // the dialog promised to keep; a missing first backup is not an error.
-    let _ = fs::rename(&backup_path, config_path.with_file_name(backup_name));
+    backup_name.push(if chosen {
+        ".before-sync"
+    } else {
+        ".before-sync.auto"
+    });
+    let backup_path = config_path.with_file_name(backup_name);
     // Without the copy the replaced list could not be brought back.
     fs::copy(&config_path, &backup_path)
         .map_err(|e| format!("cannot back up the configuration: {e}"))?;
 
-    let removed: Vec<String> = config
+    let (replaced, updated) = merge_synced_cards(&mut config, cards, state);
+
+    save_config(&config_path, &config).map_err(|e| e.to_string())?;
+    load_config_to_cache(&config).map_err(|e| e.to_string())?;
+
+    for number in &replaced.removed {
+        emit_card_config_event("global-card-config-updated", number.clone(), None);
+    }
+    for number in updated {
+        let card = config.cards.get(&number).cloned();
+        emit_card_config_event("global-card-config-updated", number, card);
+    }
+    Ok(replaced)
+}
+
+/// The in-memory part of `replace_synced_cards`. Also returns the numbers of
+/// the cards taken from the server copy, for the frontend events.
+fn merge_synced_cards(
+    config: &mut ConfigurationFile,
+    cards: SyncedCards,
+    mut state: SyncState,
+) -> (ReplacedCards, Vec<String>) {
+    let mut removed: Vec<String> = config
         .cards
         .keys()
         .filter(|number| !cards.contains_key(*number))
@@ -117,6 +142,13 @@ pub fn replace_synced_cards(
     for number in &removed {
         config.cards.remove(number);
     }
+    // An entry that cannot be taken does not stay in its local form either:
+    // kept, it could hold an ICCID the copy gives to another number.
+    let mut skip = |config: &mut ConfigurationFile, number: &str| {
+        if config.cards.remove(number).is_some() {
+            removed.push(number.to_string());
+        }
+    };
     let mut relinked: Vec<String> = Vec::new();
     let mut skipped = false;
     let mut updated: Vec<String> = Vec::new();
@@ -129,6 +161,7 @@ pub fn replace_synced_cards(
                 "[SYNC] status=card_skipped reason=invalid card_number={}",
                 number
             );
+            skip(&mut *config, &number);
             skipped = true;
             continue;
         }
@@ -140,6 +173,7 @@ pub fn replace_synced_cards(
                 number,
                 synced.iccid
             );
+            skip(&mut *config, &number);
             skipped = true;
             continue;
         }
@@ -173,22 +207,139 @@ pub fn replace_synced_cards(
         updated.push(number);
     }
     if skipped {
-        // The stored list is not the server copy then. Recorded under its own
-        // hash it counts as unchanged, so the server copy is not replaced by
-        // it silently: the next connection asks the user.
-        state.hash = crate::cards_sync::cards_hash(&synced_view(&config.cards));
+        // The stored list is not the server copy then: it is recorded under
+        // its own hash and marked, and the next connection asks the user
+        // instead of replacing the server copy by it.
+        state.hash = synced_hash(config);
+        state.partial = true;
     }
     config.sync = Some(state);
+    (ReplacedCards { removed, relinked }, updated)
+}
 
-    save_config(&config_path, &config).map_err(|e| e.to_string())?;
-    load_config_to_cache(&config).map_err(|e| e.to_string())?;
+/// Keeps the list following the server copy across a change the application
+/// made itself (a value read off a card, not the user's edit): `before` is
+/// the hash of the list ahead of that change. Without it a protocol detected
+/// while the server could not be told would read as the user's change, and
+/// the next server change as a conflict nobody caused.
+pub(super) fn follow_own_change(config: &mut ConfigurationFile, before: &str) {
+    let after = synced_hash(config);
+    let Some(state) = config.sync.as_mut() else {
+        return;
+    };
+    if after != before && (state.hash == before || state.own_hash.as_deref() == Some(before)) {
+        state.own_hash = Some(after);
+    }
+}
 
-    for number in &removed {
-        emit_card_config_event("global-card-config-updated", number.clone(), None);
+/// Hash of the synchronized view of the card list of `config`.
+pub(super) fn synced_hash(config: &ConfigurationFile) -> String {
+    crate::cards_sync::cards_hash(&synced_view(&config.cards))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::test_support::sample_config;
+
+    const NUMBER: &str = "ABCDEF0123456789";
+
+    fn state(rev: u64, hash: &str) -> SyncState {
+        SyncState {
+            rev,
+            updated: 0,
+            hash: hash.to_string(),
+            own_hash: None,
+            partial: false,
+        }
     }
-    for number in updated {
-        let card = config.cards.get(&number).cloned();
-        emit_card_config_event("global-card-config-updated", number, card);
+
+    fn synced(iccid: &str) -> SyncedCard {
+        SyncedCard {
+            iccid: iccid.to_string(),
+            name: None,
+            t_protocol: None,
+        }
     }
-    Ok(ReplacedCards { removed, relinked })
+
+    #[test]
+    fn merge_reports_removed_and_relinked_numbers() {
+        let mut config = sample_config();
+        config.cards.insert(
+            "0000000000000001".to_string(),
+            config.cards[NUMBER].clone(),
+        );
+        let mut cards = SyncedCards::new();
+        cards.insert(NUMBER.to_string(), synced("AABB"));
+        cards.insert("0000000000000002".to_string(), synced("CCDD"));
+
+        let (replaced, updated) = merge_synced_cards(&mut config, cards, state(6, "server"));
+
+        assert_eq!(replaced.removed, vec!["0000000000000001".to_string()]);
+        assert_eq!(replaced.relinked, vec![NUMBER.to_string()]);
+        assert_eq!(updated.len(), 2);
+        assert_eq!(config.cards[NUMBER].iccid, "AABB");
+        // what this instance knows beyond the synchronized fields stays
+        assert_eq!(config.cards[NUMBER].card_type, Some(4));
+        assert_eq!(config.sync, Some(state(6, "server")));
+    }
+
+    #[test]
+    fn merge_with_a_skipped_card_records_the_hash_of_the_stored_list() {
+        let mut config = sample_config();
+        // linked here to the card the copy gives to another number
+        let mut local = config.cards[NUMBER].clone();
+        local.iccid = "AABB".to_string();
+        config.cards.insert("FFFFFFFFFFFFFFFF".to_string(), local);
+        let mut cards = SyncedCards::new();
+        cards.insert(NUMBER.to_string(), synced("AABB"));
+        // the same physical card under a second number: skipped
+        cards.insert("FFFFFFFFFFFFFFFF".to_string(), synced("AABB"));
+        cards.insert("not a number".to_string(), synced(""));
+
+        let (replaced, _) = merge_synced_cards(&mut config, cards, state(6, "server"));
+
+        assert_eq!(config.cards.len(), 1);
+        assert_eq!(config.cards[NUMBER].iccid, "AABB");
+        assert_eq!(replaced.removed, vec!["FFFFFFFFFFFFFFFF".to_string()]);
+        let recorded = config.sync.clone().expect("state");
+        assert!(recorded.partial);
+        assert_eq!(recorded.rev, 6);
+        assert_eq!(recorded.hash, synced_hash(&config));
+        assert_ne!(recorded.hash, "server");
+    }
+
+    #[test]
+    fn own_change_keeps_following_the_server_copy() {
+        let mut config = sample_config();
+        let base = synced_hash(&config);
+        config.sync = Some(state(5, &base));
+
+        // a protocol read off the card
+        config.cards.get_mut(NUMBER).unwrap().t_protocol = Some("T1".to_string());
+        follow_own_change(&mut config, &base);
+        let first = synced_hash(&config);
+        assert_eq!(config.sync.as_ref().unwrap().own_hash.as_deref(), Some(first.as_str()));
+        assert_eq!(config.sync.as_ref().unwrap().hash, base);
+
+        // a second one on top of the first
+        config.cards.get_mut(NUMBER).unwrap().t_protocol = Some("T0".to_string());
+        follow_own_change(&mut config, &first);
+        assert_eq!(
+            config.sync.as_ref().unwrap().own_hash,
+            Some(synced_hash(&config))
+        );
+    }
+
+    #[test]
+    fn own_change_on_top_of_the_users_one_does_not_hide_it() {
+        let mut config = sample_config();
+        config.sync = Some(state(5, "hash of the list before the user's edit"));
+
+        let before = synced_hash(&config);
+        config.cards.get_mut(NUMBER).unwrap().t_protocol = Some("T1".to_string());
+        follow_own_change(&mut config, &before);
+
+        assert_eq!(config.sync.as_ref().unwrap().own_hash, None);
+    }
 }
