@@ -49,6 +49,9 @@ pub fn handle(client: &AsyncClient, log_header: &str, request_id: u64, payload: 
                 match applied {
                     Err(e) => json!({"error": e}),
                     Ok(()) => {
+                        if changed {
+                            crate::cards_sync::on_identity_change();
+                        }
                         log::info!(
                             "{} [CONN] status=server_address_applied host={}",
                             log_header,

@@ -257,6 +257,7 @@ pub async fn app_connection() {
                                 // must hold their reports, and the UI must
                                 // not show a closed link as online.
                                 crate::com_port::on_app_offline();
+                                crate::cards_sync::on_app_offline();
                                 if is_online {
                                     app_emit_event(false);
                                 }
@@ -292,6 +293,7 @@ pub async fn app_connection() {
                     // The racks publish through this connection: hold their
                     // reports until the next CONNACK, which announces them all.
                     crate::com_port::on_app_offline();
+                    crate::cards_sync::on_app_offline();
 
                     // One line per failed poll: kind + retry delay; full error
                     // details only for genuinely unexpected failures.

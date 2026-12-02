@@ -65,6 +65,13 @@ pub(super) fn update_server_config(
     // own, see `credentials.rs`) — carry the stored values over so saving the
     // dialog does not silently strip authentication from the config.
     let previous = config.server.take();
+    // The synchronization state belongs to one ident on one server: under
+    // another one the list counts as never synchronized.
+    if previous.as_ref().map(|s| s.host.trim()) != Some(host.trim())
+        || config.ident.as_deref() != Some(ident)
+    {
+        config.sync = None;
+    }
     config.server = Some(ServerConfig {
         host: host.to_string(),
         auth_enabled: previous.as_ref().and_then(|s| s.auth_enabled),
@@ -146,7 +153,12 @@ pub fn set_server_host(host: &str) -> Result<(), String> {
         .server
         .as_mut()
         .ok_or_else(|| "server address is not configured".to_string())?;
+    let changed = server.host.trim() != host.trim();
     server.host = host.to_string();
+    if changed {
+        // The synchronization state belongs to the server it was obtained from.
+        config.sync = None;
+    }
     save_config(&config_path, &config).map_err(|e| e.to_string())?;
     load_config_to_cache(&config).map_err(|e| e.to_string())?;
     Ok(())
@@ -233,6 +245,37 @@ mod tests {
         assert_eq!(server.host, "new.example.com:8883");
         assert_eq!(server.username.as_deref(), Some("FlespiToken"));
         assert_eq!(server.password.as_deref(), Some("secret"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_server_config_drops_the_sync_state_of_another_ident_or_host() {
+        let dir = unique_tmp_dir("sync_state_dropped");
+        let path = dir.join("config.yaml");
+        let save = |host: &str, ident: &str| {
+            update_server_config(&path, host, ident, "Auto", true, false).expect("update")
+        };
+        let synced = || {
+            let mut cfg = sample_config();
+            cfg.sync = Some(crate::config::SyncState {
+                rev: 5,
+                updated: 0,
+                hash: "aa".to_string(),
+            });
+            save_config(&path, &cfg).expect("save");
+        };
+
+        synced();
+        save("mqtt.example.com:8883", "TBA0000000000001");
+        assert!(load_config(&path).expect("load").sync.is_some());
+
+        save("mqtt.example.com:8883", "TBA0000000000002");
+        assert!(load_config(&path).expect("load").sync.is_none());
+
+        synced();
+        save("other.example.com:8883", "TBA0000000000001");
+        assert!(load_config(&path).expect("load").sync.is_none());
 
         let _ = fs::remove_dir_all(&dir);
     }

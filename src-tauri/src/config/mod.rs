@@ -46,7 +46,9 @@ pub use init::{emit_access_warning, init_config, is_initialized, replay_access_w
 pub use settings::{
     emit_global_config_server, set_debug_log_until, set_server_credentials, set_server_host,
 };
-pub use sync::{replace_synced_cards, set_sync_state, sync_state, synced_cards, SyncedCards};
+pub use sync::{
+    replace_synced_cards, set_sync_state, sync_state, synced_cards, ReplacedCards, SyncedCards,
+};
 pub use types::{split_host_to_parts, CardConfig, SyncState};
 
 use cards::{persist_card, remove_card_from_config};
@@ -116,10 +118,12 @@ pub async fn update_server(
     auto_install_updates: bool,
 ) -> bool {
     let old_host = get_from_cache(CacheSection::Server, "host");
+    let old_ident = get_from_cache(CacheSection::Ident, "ident");
     let old_beta = get_from_cache(CacheSection::Updates, "beta_updates");
     let old_auto_install = get_from_cache(CacheSection::Updates, "auto_install_updates");
 
     let host_for_task = host.clone();
+    let ident_for_task = ident.clone();
     let updated = tauri::async_runtime::spawn_blocking(move || {
         // The startup load failed and its background retry has not caught up
         // yet: the user saving the settings is the moment to try right away.
@@ -149,7 +153,7 @@ pub async fn update_server(
         match update_server_config(
             &config_path,
             &host_for_task,
-            &ident,
+            &ident_for_task,
             &theme,
             beta_updates,
             auto_install_updates,
@@ -171,6 +175,10 @@ pub async fn update_server(
     });
 
     if updated {
+        if old_host.trim() != host.trim() || old_ident != ident {
+            crate::cards_sync::on_identity_change();
+        }
+
         // Re-emit the server config: the frontend's cached host/ident (and the
         // header's "server configured" state) are fed by this event only —
         // without it they stay stale until an app restart.

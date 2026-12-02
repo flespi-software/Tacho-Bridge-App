@@ -114,6 +114,19 @@ pub fn on_app_connack() {
     lock(&PUSHED).clear();
 }
 
+/// The app connection is down: a change made now waits for the next one.
+pub fn on_app_offline() {
+    *lock(&LINK) = None;
+}
+
+/// The app ident or the server address was changed: a conflict raised under
+/// the previous one is about another card list.
+pub fn on_identity_change() {
+    *lock(&LINK) = None;
+    lock(&PUSHED).clear();
+    clear_conflict();
+}
+
 /// What to do about a server copy.
 #[derive(Debug, PartialEq, Eq)]
 enum Decision {
@@ -196,6 +209,18 @@ async fn process(client: &AsyncClient, log_header: &str, server: ServerCopy) {
             .iter()
             .any(|(rev, hash)| *rev + 1 == server.rev && *hash == server.hash);
     if own {
+        // Answers are handled in their own tasks: one overtaken by the answer
+        // to a later publish must not bring its revision back.
+        let recorded = crate::config::sync_state().map_or(0, |state| state.rev);
+        if recorded > server.rev {
+            log::info!(
+                "{} [SYNC] status=server_copy_skipped reason=stale rev={} local_rev={}",
+                log_header,
+                server.rev,
+                recorded
+            );
+            return;
+        }
         save_state(log_header, &server).await;
     }
 
@@ -277,25 +302,33 @@ async fn apply_server_copy(log_header: &str, server: ServerCopy) -> Result<(), S
         async_runtime::spawn_blocking(move || crate::config::replace_synced_cards(cards, state))
             .await
             .unwrap_or_else(|e| Err(format!("blocking task failed: {e}")));
-    let removed = match replaced {
-        Ok(removed) => removed,
+    let replaced = match replaced {
+        Ok(replaced) => replaced,
         Err(e) => {
             log::error!("{} [SYNC] status=take_failed err={}", log_header, e);
             return Err(format!("cannot replace the card list: {e}"));
         }
     };
     log::info!(
-        "{} [SYNC] status=taken rev={} cards={} removed={}",
+        "{} [SYNC] status=taken rev={} cards={} removed={} relinked={}",
         log_header,
         server.rev,
         count,
-        removed.len()
+        replaced.removed.len(),
+        replaced.relinked.len()
     );
-    // Same follow-up as a card removed or saved from the window.
-    for number in &removed {
+    // Same follow-up as a card removed or saved from the window. A number
+    // linked to another physical card must not stay served by the previous
+    // one: its session ends too, and the rescan below starts the right one.
+    let ended: Vec<String> = replaced
+        .removed
+        .into_iter()
+        .chain(replaced.relinked)
+        .collect();
+    for number in &ended {
         crate::com_port::disconnect_rack_card(number);
     }
-    crate::mqtt::remove_connections(removed).await;
+    crate::mqtt::remove_connections(ended).await;
     crate::smart_card::request_rescan();
     crate::com_port::connect_pending_rack_cards().await;
     Ok(())
@@ -316,7 +349,10 @@ async fn push(client: &AsyncClient, log_header: &str, rev: u64) -> Result<(), St
                 log_header,
                 rev
             );
-            return Ok(());
+            return Err(
+                "this card list was sent already and the server did not take it; try again after the next connection"
+                    .to_string(),
+            );
         }
         pushed.push(key.clone());
     }
@@ -431,18 +467,41 @@ fn raise_conflict(log_header: &str, server: ServerCopy, local_cards: usize) {
     );
     let payload = conflict_json(&server, local_cards);
     *lock(&PENDING) = Some(server);
-    emit_conflict(payload.clone());
+    emit_conflict(payload);
     if crate::headless::requested() && !ASKING.swap(true, Ordering::SeqCst) {
         async_runtime::spawn(async move {
-            let choice = async_runtime::spawn_blocking(move || ask_on_console(&payload))
-                .await
-                .unwrap_or(None);
+            ask_until_answered().await;
             ASKING.store(false, Ordering::SeqCst);
-            if let Some(choice) = choice {
-                // A failure is logged inside and leaves the conflict open.
-                let _ = resolve(choice).await;
-            }
         });
+    }
+}
+
+/// Identifies a server copy: an answer is for the conflict it was asked about.
+fn copy_id(server: &ServerCopy) -> (u64, String) {
+    (server.rev, server.hash.clone())
+}
+
+/// Asks on the console about the open conflict until an answer is applied to
+/// the conflict it was given for, or there is nobody to ask.
+async fn ask_until_answered() {
+    loop {
+        let Some(server) = lock(&PENDING).clone() else {
+            return;
+        };
+        let shown = copy_id(&server);
+        let payload = conflict_json(&server, crate::config::synced_cards().len());
+        let choice = async_runtime::spawn_blocking(move || ask_on_console(&payload))
+            .await
+            .unwrap_or(None);
+        let Some(choice) = choice else {
+            return;
+        };
+        // A failure is logged inside and leaves the conflict open.
+        let _ = resolve(choice, Some(&shown)).await;
+        // Another server copy arrived while the question stood: ask about it.
+        if lock(&PENDING).as_ref().map(copy_id).as_ref() == Some(&shown) {
+            return;
+        }
     }
 }
 
@@ -489,11 +548,21 @@ fn ask_on_console(conflict: &serde_json::Value) -> Option<Choice> {
 
 /// Applies the user's choice to the open conflict. The conflict stays open
 /// until the choice is carried out, so a failed one can be made again.
-async fn resolve(choice: Choice) -> Result<(), String> {
+/// `shown` is the server copy the choice was made about, when the asker may
+/// lag behind the open conflict (the console).
+async fn resolve(choice: Choice, shown: Option<&(u64, String)>) -> Result<(), String> {
     let _turn = TURN.lock().await;
     let Some(server) = lock(&PENDING).clone() else {
         return Err("no card list conflict to resolve".to_string());
     };
+    if shown.is_some_and(|shown| *shown != copy_id(&server)) {
+        log::warn!(
+            "[SYNC] status=resolve_skipped reason=conflict_changed choice={:?} server_rev={}",
+            choice,
+            server.rev
+        );
+        return Err("the server copy changed meanwhile; choose again".to_string());
+    }
     let server_rev = server.rev;
     let outcome = match choice {
         Choice::Server => apply_server_copy("sync |", server).await,
@@ -536,7 +605,7 @@ pub async fn resolve_cards_sync(choice: String) -> Result<(), String> {
         "local" => Choice::Local,
         other => return Err(format!("unknown choice '{other}'")),
     };
-    resolve(choice).await
+    resolve(choice, None).await
 }
 
 #[cfg(test)]
