@@ -10,7 +10,7 @@
         <q-space />
 
         <q-btn
-          v-if="!appConnected && serverConfigured"
+          v-if="!serverReached && serverConfigured"
           flat
           round
           icon="mdi-refresh"
@@ -21,16 +21,20 @@
         >
           <q-tooltip>Reconnect</q-tooltip>
         </q-btn>
+        <CardsSyncIndicator :status="cardsSyncStatus" :host="serverHost" />
         <span
           class="app-connection"
-          :class="{ 'app-connection--offline': !appConnected }"
+          :class="{ 'app-connection--offline': !serverReached }"
           role="status"
         >
           <q-icon
-            :name="appConnected ? 'mdi-server-network' : 'mdi-server-network-off'"
+            :name="serverReached ? 'mdi-server-network' : 'mdi-server-network-off'"
             size="16px"
           />
-          <span>{{ appConnected ? 'Connected' : 'Disconnected' }}</span>
+          <span>{{ serverReached ? 'Connected' : 'Disconnected' }}</span>
+          <q-tooltip v-if="appRefused">
+            The server is reachable, but it has no device for this application yet
+          </q-tooltip>
         </span>
         <q-btn
           flat
@@ -55,15 +59,21 @@
 </template>
 
 <script setup lang="ts">
-import { useQuasar, Notify } from 'quasar'
+import { useQuasar, Notify, copyToClipboard } from 'quasar'
 import { ref, shallowRef, computed, onMounted, provide } from 'vue'
-import { useTauriListeners, LAYOUT_LISTENERS_READY } from 'src/composables/useTauriListeners'
+import {
+  useTauriListeners,
+  APP_LINK,
+  LAYOUT_LISTENERS_READY,
+} from 'src/composables/useTauriListeners'
 import {
   TBA_IDENT_REGEXP,
   isCardsSyncConflict,
+  isCardsSyncStatus,
   isGlobalConfigServerPayload,
   parseThemeMode,
   type CardsSyncConflict,
+  type CardsSyncStatus,
   type GlobalConfigServerPayload,
 } from 'src/components/models'
 import { invoke } from '@tauri-apps/api/core'
@@ -71,6 +81,7 @@ import 'animate.css'
 import ServerConfigDialog from 'src/components/ServerConfigDialog.vue'
 import CredentialsPromptDialog from 'src/components/CredentialsPromptDialog.vue'
 import CardsSyncDialog from 'src/components/CardsSyncDialog.vue'
+import CardsSyncIndicator from 'src/components/CardsSyncIndicator.vue'
 import ShutdownDialog from 'src/components/ShutdownDialog.vue'
 import { isShutdownState, type ShutdownState } from 'src/components/shutdownProgress'
 import { version as appVersion } from '../../package.json'
@@ -83,6 +94,7 @@ const $q = useQuasar()
 const configOpen = ref(false)
 // The card list conflict the backend waits a choice for; null = none.
 const cardsSyncConflict = shallowRef<CardsSyncConflict | null>(null)
+const cardsSyncStatus = shallowRef<CardsSyncStatus | null>(null)
 const shutdownState = shallowRef<ShutdownState | null>(null)
 let shutdownEventSeen = false
 function handleShutdown(raw: unknown): void {
@@ -160,6 +172,59 @@ function showUpdateNotification(message: string): void {
 // so the latest create() result always closes the one on screen.
 let dismissAccess: (() => void) | null = null
 
+function copyIdent(): void {
+  copyToClipboard(serverIdent.value).catch((error) => console.error('Copy ident failed:', error))
+}
+
+// The server refuses the application connection: no device for the ident, or
+// the credentials. Nothing works until it is fixed, so the toast stays on
+// screen; a repeat replaces it in place and a connection closes it.
+const appRefused = ref(false)
+// The header shows the link to the server, which a refusal proves as well:
+// whether the server has a device for this application is told apart from it.
+const serverReached = computed(() => appConnected.value || appRefused.value)
+let dismissAppRefused: (() => void) | null = null
+
+/// The refusal as a titled list. Built here, not from the backend text: the
+/// layout needs markup, and the ident is the only value in it (escaped).
+function appRefusedHtml(): string {
+  const ident = serverIdent.value.replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c,
+  )
+  return [
+    `<div class="tba-refused__title">The server doesn't know this application (ident ${ident})</div>`,
+    '<ul class="tba-refused__list">',
+    "<li><b>New installation:</b> create a 'Tacho Bridge App' device with this ident on the server.</li>",
+    '<li><b>Device already exists:</b> enter its ident in Settings.</li>',
+    '</ul>',
+    '<div class="tba-refused__note">Note: if the channel requires authentication, check the username and password in Settings.</div>',
+  ].join('')
+}
+
+function handleAppRefused(raw: unknown): void {
+  dismissAppRefused?.()
+  dismissAppRefused = null
+  appRefused.value = typeof raw === 'string'
+  if (typeof raw !== 'string') return
+  dismissAppRefused = Notify.create({
+    message: appRefusedHtml(),
+    html: true,
+    group: 'tba-app-refused',
+    badgeStyle: 'display: none',
+    color: 'white',
+    textColor: 'dark',
+    position: 'center',
+    multiLine: true,
+    timeout: 0,
+    actions: [
+      { label: 'Copy ident', color: 'primary', noDismiss: true, handler: copyIdent },
+      { label: 'Settings', color: 'primary', handler: () => (configOpen.value = true) },
+      { label: 'OK', color: 'primary' },
+    ],
+  })
+}
+
 /// Notification kinds the backend can raise, and how each is surfaced.
 /// Keyed lookup rather than an if/else ladder so adding a kind is one entry.
 const NOTIFICATION_HANDLERS: Record<string, (message: string) => void> = {
@@ -225,6 +290,36 @@ const NOTIFICATION_HANDLERS: Record<string, (message: string) => void> = {
     }),
 }
 
+// A new installation has no server address: nothing works until it is
+// entered, so the prompt stays on screen and leaves with the address.
+let dismissNoServer: (() => void) | null = null
+
+function showNoServerPrompt(show: boolean): void {
+  if (!show) {
+    dismissNoServer?.()
+    return
+  }
+  // Once per run: closed with OK, it does not come back on its own.
+  if (dismissNoServer) return
+  dismissNoServer = Notify.create({
+    message:
+      '<div class="tba-refused__title">Enter the server address</div>' +
+      '<div class="tba-refused__note">Open Settings and enter the address of the flespi channel this application connects to.</div>',
+    html: true,
+    group: 'tba-no-server',
+    badgeStyle: 'display: none',
+    color: 'white',
+    textColor: 'dark',
+    position: 'center',
+    multiLine: true,
+    timeout: 0,
+    actions: [
+      { label: 'Settings', color: 'primary', handler: () => (configOpen.value = true) },
+      { label: 'OK', color: 'primary' },
+    ],
+  })
+}
+
 function handleGlobalConfigServer(raw: unknown): void {
   if (!isGlobalConfigServerPayload(raw)) {
     console.warn('global-config-server: ignoring malformed payload', raw)
@@ -236,6 +331,7 @@ function handleGlobalConfigServer(raw: unknown): void {
   if (theme) $q.dark.set(theme === 'Auto' ? 'auto' : theme === 'Dark')
   serverHost.value = payload.host ?? ''
   serverIdent.value = payload.ident ?? ''
+  showNoServerPrompt(serverHost.value.trim() === '')
   if (
     payload.auth_enabled === 'true' &&
     payload.auth_active !== 'true' &&
@@ -274,9 +370,13 @@ const listenersReady = Promise.all([
     statusEventSeen = true
     appConnected.value = raw === true
   }),
+  on('app-connection-refused', handleAppRefused),
   on('global-notification', handleGlobalNotification),
   on('cards-sync-conflict', (raw) => {
     cardsSyncConflict.value = isCardsSyncConflict(raw) ? raw : null
+  }),
+  on('cards-sync-status', (raw) => {
+    cardsSyncStatus.value = isCardsSyncStatus(raw) ? raw : null
   }),
   on('app-shutdown', (raw) => {
     shutdownEventSeen = true
@@ -284,6 +384,7 @@ const listenersReady = Promise.all([
   }),
 ]).then(() => undefined)
 provide(LAYOUT_LISTENERS_READY, listenersReady)
+provide(APP_LINK, { connected: appConnected, refused: appRefused, ident: serverIdent })
 
 onMounted(async () => {
   await listenersReady

@@ -165,6 +165,59 @@ export function isCardsSyncConflict(raw: unknown): raw is CardsSyncConflict {
   )
 }
 
+/// One card a taken server copy added, changed or removed.
+export interface CardsSyncChange {
+  number: string
+  name: string | null
+  change: 'added' | 'updated' | 'removed'
+}
+
+/// What the card list synchronization is doing (`cards-sync-status` event).
+/// `checking` lasts until the server answers; one without the feature never does.
+/// `switching`: the ident or the server was changed, its list is read next.
+export type CardsSyncStatus =
+  | { state: 'idle' | 'checking' | 'switching' | 'conflict' }
+  | { state: 'in_sync' | 'sent'; cards: number }
+  | { state: 'taken'; cards: number; changes: CardsSyncChange[] }
+  | { state: 'failed'; message: string }
+
+const CARDS_SYNC_CHANGES = ['added', 'updated', 'removed']
+
+function isCardsSyncChange(raw: unknown): raw is CardsSyncChange {
+  if (!raw || typeof raw !== 'object') return false
+  const p = raw as Record<string, unknown>
+  return (
+    typeof p.number === 'string' &&
+    (p.name === null || typeof p.name === 'string') &&
+    typeof p.change === 'string' &&
+    CARDS_SYNC_CHANGES.includes(p.change)
+  )
+}
+
+/// Runtime guard for the `cards-sync-status` payload.
+export function isCardsSyncStatus(raw: unknown): raw is CardsSyncStatus {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const p = raw as Record<string, unknown>
+  switch (p.state) {
+    case 'idle':
+    case 'checking':
+    case 'switching':
+    case 'conflict':
+      return true
+    case 'in_sync':
+    case 'sent':
+      return typeof p.cards === 'number'
+    case 'taken':
+      return (
+        typeof p.cards === 'number' && Array.isArray(p.changes) && p.changes.every(isCardsSyncChange)
+      )
+    case 'failed':
+      return typeof p.message === 'string'
+    default:
+      return false
+  }
+}
+
 export type ThemeMode = 'Auto' | 'Light' | 'Dark'
 
 /// Narrows the persisted `dark_theme` value; empty/unknown (an old config

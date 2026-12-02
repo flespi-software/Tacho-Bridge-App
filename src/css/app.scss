@@ -414,3 +414,21 @@ body {
     animation: none;
   }
 }
+
+// The "server doesn't know this application" notification: a title, the
+// cases as a list and a note set apart below.
+.tba-refused__title {
+  font-size: 15px;
+  font-weight: 700;
+}
+.tba-refused__list {
+  margin: 8px 0 0;
+  padding-left: 20px;
+
+  li + li {
+    margin-top: 4px;
+  }
+}
+.tba-refused__note {
+  margin-top: 14px;
+}

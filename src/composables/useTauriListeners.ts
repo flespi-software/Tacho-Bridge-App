@@ -1,4 +1,4 @@
-import { onUnmounted, type InjectionKey } from 'vue'
+import { onUnmounted, type InjectionKey, type Ref } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 
 /**
@@ -7,6 +7,18 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
  * `frontend-loaded` — or the replayed notifications could reach no listener.
  */
 export const LAYOUT_LISTENERS_READY: InjectionKey<Promise<void>> = Symbol('layoutListenersReady')
+
+/**
+ * The app connection as the layout knows it, for the card board: without it
+ * a rack is not scanned, and `refused` says the server will not take it.
+ */
+export interface AppLink {
+  connected: Ref<boolean>
+  /** The server refuses the connection: no device for the ident, or the credentials. */
+  refused: Ref<boolean>
+  ident: Ref<string>
+}
+export const APP_LINK: InjectionKey<AppLink> = Symbol('appLink')
 
 /**
  * Registers Tauri event listeners that are torn down when the component

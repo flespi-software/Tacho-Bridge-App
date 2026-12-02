@@ -16,8 +16,11 @@
         <span class="cb-group__titles">
           <span class="cb-group__titleline">
             <span class="cb-group__title">{{ group.title }}</span>
-            <span class="cb-group__subtitle" :class="{ 'cb-tone--danger': group.down }">
-              {{ scanning ? 'scanning slots…' : group.subtitle }}
+            <span
+              class="cb-group__subtitle"
+              :class="[group.down ? 'cb-tone--danger' : noServerTone]"
+            >
+              {{ noServerText || (scanning ? 'scanning slots…' : group.subtitle) }}
             </span>
           </span>
         </span>
@@ -117,7 +120,9 @@
           @close="emit('row-close', e.key)"
         />
       </div>
-      <div v-if="rows.length === 0" class="cb-group__empty">{{ emptyText }}</div>
+      <div v-if="rows.length === 0" class="cb-group__empty" :class="noServerTone">
+        {{ emptyText }}
+      </div>
       <button
         v-if="rows.length > shownRows.length"
         type="button"
@@ -138,7 +143,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, onUnmounted, ref, watch } from 'vue'
+import { APP_LINK } from 'src/composables/useTauriListeners'
 import CardRow from './CardRow.vue'
 import SlotBlinkDialog from './SlotBlinkDialog.vue'
 import type { SmartCard } from './models'
@@ -260,10 +266,32 @@ const emptyText = computed(() => {
   if (props.group.kind === 'reader') return 'No connected smart card readers'
   if (props.group.kind === 'rack') {
     if (props.group.down) return 'Rack disconnected'
+    if (noServerText.value && appLink?.refused.value) {
+      return `Create a device of the 'Tacho Bridge App' type with the ident ${appLink.ident.value} on the server: the rack is scanned and the cards are synchronized right after.`
+    }
+    if (noServerText.value) return `Cards are not identified yet: ${noServerText.value}`
     return scanning.value ? 'Scanning rack slots…' : 'No cards in the rack'
   }
   return 'No cards'
 })
+
+const appLink = inject(APP_LINK, null)
+
+/**
+ * Why a connected rack is not being scanned: the scan is driven through the
+ * app connection, so without it nothing will come. Empty once the rack has
+ * been scanned (a later connection loss keeps what is known) and for any
+ * other group.
+ */
+const noServerText = computed(() => {
+  const rack = props.group.rack
+  if (!appLink || !rack?.connected || rack.scan_complete || appLink.connected.value) return ''
+  return appLink.refused.value
+    ? `no 'Tacho Bridge App' device with the ident ${appLink.ident.value} on the server`
+    : 'waiting for the server connection'
+})
+
+const noServerTone = computed(() => (noServerText.value ? 'cb-tone--warn' : ''))
 
 /**
  * Silence fallback for the scan indicator. `scan_complete` is the real signal
@@ -322,6 +350,10 @@ onUnmounted(clearScanTimer)
  * reported the scan as finished, and the silence fallback has not fired.
  */
 const scanning = computed(
-  () => !!props.group.rack?.connected && !props.group.rack.scan_complete && !scanTimedOut.value,
+  () =>
+    !!props.group.rack?.connected &&
+    !props.group.rack.scan_complete &&
+    !scanTimedOut.value &&
+    !noServerText.value,
 )
 </script>

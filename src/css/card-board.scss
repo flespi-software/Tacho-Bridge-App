@@ -617,6 +617,18 @@ $cb-scrollbar: 10px;
   font-size: 13px;
   color: var(--cb-text2);
 }
+// Declared after the base colours above, which a bare tone class would lose to.
+.cb-group__subtitle,
+.cb-group__empty {
+  &.cb-tone--warn {
+    color: var(--cb-warn-text);
+    font-weight: 600;
+  }
+  &.cb-tone--danger {
+    color: var(--cb-danger);
+    font-weight: 600;
+  }
+}
 
 // Slot table of a rack: the counters toggle in the header, the grid below it.
 // The slot map toggle is how operators find the slot map at all, so it reads
