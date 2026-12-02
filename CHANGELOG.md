@@ -261,3 +261,11 @@ All notable changes to this project will be documented in this file.
 🛠 Fixes
 
 - Fixed the card list synchronization: a card protocol detected by the application no longer raises a conflict, a server copy taken in part is never replaced without asking, a server copy of the previous ident is ignored, and the headless console repeats a failed choice.
+
+### [0.8.3-beta.9] - 2026-12-02
+
+🆕 Features / Improvements
+
+- Card list synchronization reports its progress and the cards it changed to the window.
+- A connection the server closes without an answer is recognized as a refusal: the application retries every 10 seconds and tells the   window that the server has no device for its ident.
+- Added the synchronization indicator with the list of synchronized cards, the messages about a missing server address and an unknown application ident, and the header now shows the connection to the server itself.
