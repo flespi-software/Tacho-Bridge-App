@@ -243,3 +243,9 @@ All notable changes to this project will be documented in this file.
 
 - fix UI bug.
 - Fixed the card list synchronization: a failed choice in the conflict dialog is reported and can be repeated, a server copy without the card list can no longer be taken by mistake, and a card's protocol detected on insertion reaches the server.
+
+### [0.8.3-beta.6] - 2026-12-02
+
+🆕 Features / Improvements
+
+- CHANGELOG update.
