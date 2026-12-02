@@ -60,6 +60,56 @@ pub(crate) fn classify_connection_error(e: &ConnectionError) -> (String, bool) {
     }
 }
 
+/// The server was reached and refused the CONNECT itself: the credentials,
+/// or an ident it has no device for. Anything else is a link failure.
+pub(crate) fn is_refusal(e: &ConnectionError) -> bool {
+    use rumqttc::v5::mqttbytes::v5::ConnectReturnCode;
+    matches!(
+        e,
+        ConnectionError::ConnectionRefused(
+            ConnectReturnCode::BadUserNamePassword | ConnectReturnCode::NotAuthorized
+        )
+    )
+}
+
+/// The server took the connection and closed it without a CONNACK. That is
+/// how a flespi channel turns down a CONNECT its protocol rejects (its
+/// refusing CONNACK does not make it to the wire), so on an attempt that was
+/// never online it reads as a refusal. An unreachable server fails otherwise:
+/// refused, timed out or unresolved.
+pub(crate) fn is_closed_by_server(e: &ConnectionError) -> bool {
+    use std::io::ErrorKind as K;
+    let io_closed = |io: &std::io::Error| {
+        matches!(
+            io.kind(),
+            K::ConnectionAborted | K::ConnectionReset | K::UnexpectedEof | K::BrokenPipe
+        )
+    };
+    match e {
+        ConnectionError::Io(io) | ConnectionError::MqttState(StateError::Io(io)) => io_closed(io),
+        ConnectionError::MqttState(StateError::Deserialization(
+            rumqttc::v5::mqttbytes::Error::Io(io),
+        )) => io_closed(io),
+        ConnectionError::MqttState(StateError::ConnectionAborted) => true,
+        _ => false,
+    }
+}
+
+/// Reports the application connection as refused by the server: logged, and
+/// kept as the connection state the window shows until a connection.
+pub(crate) fn report_app_refused(log_header: &str, kind: &str) {
+    let enabled = get_from_cache(CacheSection::Server, "auth_enabled") == "true";
+    let ident = get_from_cache(CacheSection::Ident, "ident");
+    // Once per refusal, not per retry: the attempts repeat every few seconds.
+    if crate::global_app_handle::app_refused(app_refused_message(&ident, enabled)) {
+        log::warn!(
+            "{} [CONN] status=refused_by_server kind={} hint=\"no device of the 'Tacho Bridge App' type with this ident on the server, or the credentials are not accepted\"",
+            log_header,
+            kind
+        );
+    }
+}
+
 /// Logs a connection failure as exactly one line: WARN with a short kind for
 /// routine churn, ERROR with full details for anything unexpected.
 pub(crate) fn log_connection_failure(
@@ -70,14 +120,8 @@ pub(crate) fn log_connection_failure(
     retry_in_secs: u64,
 ) {
     let (kind, expected) = classify_connection_error(e);
-    if let ConnectionError::ConnectionRefused(code) = e {
-        use rumqttc::v5::mqttbytes::v5::ConnectReturnCode;
-        if matches!(
-            code,
-            ConnectReturnCode::BadUserNamePassword | ConnectReturnCode::NotAuthorized
-        ) {
-            report_auth_rejection(log_header, &format!("{:?}", code));
-        }
+    if let (true, ConnectionError::ConnectionRefused(code)) = (is_refusal(e), e) {
+        report_auth_rejection(log_header, &format!("{:?}", code));
     }
     if expected {
         log::warn!(
@@ -199,6 +243,22 @@ pub(crate) fn apply_mqtt_credentials(mqtt_options: &mut MqttOptions) {
 static AUTH_REJECTED_NOTIFIED: std::sync::Mutex<Option<std::time::Instant>> =
     std::sync::Mutex::new(None);
 
+/// What to do about a refused application connection: the device of the
+/// ident first, since a new installation has none, then the credentials.
+fn app_refused_message(ident: &str, auth_enabled: bool) -> String {
+    let credentials = if auth_enabled {
+        "Ident is right: check the username and password in Settings."
+    } else {
+        "Channel requires authentication: enable it in Settings."
+    };
+    format!(
+        "The server does not know this application (ident {ident}).\n\
+         • New installation: create a 'Tacho Bridge App' device with this ident on the server.\n\
+         • Device already exists: enter its ident in Settings.\n\
+         • {credentials}"
+    )
+}
+
 /// Surfaces a CONNACK that refused the credentials: an explicit log line and
 /// a UI notification naming the cause, instead of the generic offline state.
 fn report_auth_rejection(log_header: &str, code: &str) {
@@ -209,6 +269,14 @@ fn report_auth_rejection(log_header: &str, code: &str) {
         code,
         enabled
     );
+    // The application connection is refused with the same code when its ident
+    // has no device in the channel: the server does not say which it was.
+    // A state of the connection, not a toast: it lasts until a connection.
+    let ident = get_from_cache(CacheSection::Ident, "ident");
+    if !ident.is_empty() && log_header.starts_with(&ident) {
+        let _ = crate::global_app_handle::app_refused(app_refused_message(&ident, enabled));
+        return;
+    }
     let mut last = AUTH_REJECTED_NOTIFIED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());

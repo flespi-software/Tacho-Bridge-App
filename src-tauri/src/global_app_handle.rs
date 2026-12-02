@@ -229,6 +229,50 @@ pub fn app_emit_event(online: bool) {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     APP_ONLINE.store(online, Ordering::SeqCst);
     emit_to_frontend("app-connection-status", online);
+    if online {
+        // Connected: whatever the server refused before is settled.
+        clear_app_refused();
+    }
+}
+
+fn clear_app_refused() {
+    if lock_app_refused().take().is_some() {
+        emit_to_frontend("app-connection-refused", None::<String>);
+    }
+}
+
+/// The server is no longer known to refuse the app connection: it is not
+/// reached at all, or the connection is being set up anew.
+pub fn app_refusal_over() {
+    let _order = APP_STATUS_ORDER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    clear_app_refused();
+}
+
+// Why the server refuses the app connection, as a text for the user; `None`
+// while it does not. Cached like the status above, for the same replay.
+static APP_REFUSED: Mutex<Option<String>> = Mutex::new(None);
+
+fn lock_app_refused() -> std::sync::MutexGuard<'static, Option<String>> {
+    APP_REFUSED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Tells the frontend that the server refuses the app connection, and why.
+/// Returns false when it is told so already.
+pub fn app_refused(message: String) -> bool {
+    let _order = APP_STATUS_ORDER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut refused = lock_app_refused();
+    if refused.as_deref() == Some(message.as_str()) {
+        return false;
+    }
+    *refused = Some(message.clone());
+    emit_to_frontend("app-connection-refused", Some(message));
+    true
 }
 
 /// Re-emits the cached app connection status. Called on `frontend-loaded` so a
@@ -239,6 +283,7 @@ pub fn emit_current_app_connection() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     emit_to_frontend("app-connection-status", APP_ONLINE.load(Ordering::SeqCst));
+    emit_to_frontend("app-connection-refused", lock_app_refused().clone());
 }
 
 /// Frontend pull of the cached app connection status — covers the race where

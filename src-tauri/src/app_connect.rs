@@ -64,6 +64,9 @@ pub async fn is_app_connection_registered() -> bool {
         .any(|card| card.reader_name.is_none())
 }
 
+/// Longest wait before the next attempt after the server refused the connection.
+const REFUSED_RETRY_MAX_SECS: u64 = 10;
+
 /// (Re)establishes the application-level MQTT connection with the current
 /// settings, replacing the running one.
 #[tauri::command]
@@ -297,7 +300,23 @@ pub async fn app_connection() {
 
                     // One line per failed poll: kind + retry delay; full error
                     // details only for genuinely unexpected failures.
-                    let reconnect_delay_secs = backoff.failed();
+                    let mut reconnect_delay_secs = backoff.failed();
+                    // Closed with no CONNACK on an attempt that never got
+                    // online: the server turned the CONNECT down.
+                    let dropped =
+                        transition == "OFFLINE" && crate::mqtt::is_closed_by_server(&e);
+                    if dropped {
+                        crate::mqtt::report_app_refused(&log_header, "closed_without_connack");
+                    }
+                    if dropped || crate::mqtt::is_refusal(&e) {
+                        // The server answers at once and the fix is made on
+                        // it (the device of this ident): notice it promptly.
+                        reconnect_delay_secs = reconnect_delay_secs.min(REFUSED_RETRY_MAX_SECS);
+                    } else {
+                        // The server is not reached at all: an earlier
+                        // refusal says nothing about it any more.
+                        crate::global_app_handle::app_refusal_over();
+                    }
                     crate::mqtt::log_connection_failure(
                         &log_header,
                         "CONN",
