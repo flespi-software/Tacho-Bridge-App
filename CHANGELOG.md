@@ -249,3 +249,9 @@ All notable changes to this project will be documented in this file.
 🆕 Features / Improvements
 
 - CHANGELOG update.
+
+### [0.8.3-beta.7] - 2026-12-02
+
+🛠 Fixes
+
+- Fixed the card list synchronization: cards are no longer lost or replaced without asking.
