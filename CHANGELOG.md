@@ -269,3 +269,18 @@ All notable changes to this project will be documented in this file.
 - Card list synchronization reports its progress and the cards it changed to the window.
 - A connection the server closes without an answer is recognized as a refusal: the application retries every 10 seconds and tells the   window that the server has no device for its ident.
 - Added the synchronization indicator with the list of synchronized cards, the messages about a missing server address and an unknown application ident, and the header now shows the connection to the server itself.
+
+### [0.8.3-beta.10] - 2026-12-05
+
+🛠 Fixes
+
+- Fixed the server connection hanging for minutes when a log upload stalls: a silent link is now reset after two minutes.
+- Fixed a frozen card reader stopping card detection in all other readers.
+- Fixed a session of a removed or moved card being kept alive by mistake, which left stale rows in the window and could knock a new session off the server.
+- Fixed endless retries on a dead rack slot: removal checks and indicator writes are retried with a growing pause.
+- Fixed the card list synchronization dialog reopening on its own with an old list after a reconnect.
+- Fixed the Windows log growing without limit while another program keeps it open.
+
+🆕 Features / Improvements
+
+- Updated Tauri, its plugins, Vue, Quasar and other libraries to their latest compatible versions.
