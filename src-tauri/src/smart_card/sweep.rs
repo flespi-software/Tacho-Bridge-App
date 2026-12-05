@@ -345,7 +345,7 @@ async fn register_card(
     atr: &str,
     atr_protocol: &AtrProtocol,
 ) -> Option<RegisteredCard> {
-    let mut managed_card = match ManagedCard::new(reader_name, atr_protocol.protocol()) {
+    let mut managed_card = match ManagedCard::open(reader_name, atr_protocol.protocol()).await {
         Ok(card) => card,
         Err(e) => {
             error!(

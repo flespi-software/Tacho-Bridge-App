@@ -58,6 +58,10 @@ impl std::fmt::Display for ApduError {
 
 impl StdError for ApduError {}
 
+/// Longest `ManagedCard::open` waits for `SCardConnect` (the same budget as
+/// every other card operation, `CARD_IO_TIMEOUT`).
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 impl ApduError {
     /// True when the failure proves (or makes it overwhelmingly likely) that
     /// the command was NOT delivered to the card — the only situation where
@@ -160,20 +164,61 @@ pub struct ManagedCard {
 }
 
 impl ManagedCard {
-    pub fn new(reader_name: &CStr, protocol: Protocols) -> DynResult<Self> {
+    /// Connects to the card in `reader_name`, on the blocking pool and within
+    /// `CONNECT_TIMEOUT`. The caller holds READER_SWEEP: an `SCardConnect`
+    /// wedged in a reader driver (powering a card that never answers) must not
+    /// stop card detection on every other reader. A call that outlives the
+    /// timeout keeps the reader marked in flight (see `reader_io`), so the
+    /// sweep does not probe it again until the call returns; a handle it then
+    /// produces is closed with LeaveCard — dropping it would reset the card.
+    pub async fn open(reader_name: &CStr, protocol: Protocols) -> DynResult<Self> {
         debug!(
-            "ManagedCard::new() called. Reader: '{}', Protocol: {:?}",
+            "ManagedCard::open() called. Reader: '{}', Protocol: {:?}",
             reader_name.to_string_lossy(),
             protocol
         );
 
-        let card = Self::create_card(reader_name, protocol)?;
+        let reader_name: Arc<CStr> = Arc::from(reader_name.to_owned());
+        let io = ReaderIoGuard::new(&reader_name);
+        let (tx, mut rx) = tokio::sync::oneshot::channel::<DynResult<Card>>();
+        let name = Arc::clone(&reader_name);
+        tauri::async_runtime::spawn_blocking(move || {
+            let _io = io;
+            if let Err(Ok(card)) = tx.send(Self::create_card(&name, protocol)) {
+                // the caller gave up waiting: nobody owns this handle
+                if let Err((_, e)) = card.disconnect(Disposition::LeaveCard) {
+                    debug!(
+                        "Closing a late card handle for reader {} failed: {}",
+                        name.to_string_lossy(),
+                        e
+                    );
+                }
+            }
+        });
+        let connected = match tokio::time::timeout(CONNECT_TIMEOUT, &mut rx).await {
+            Ok(result) => result.map_err(|e| format!("card connect task died: {e}"))?,
+            Err(_) => {
+                // Closed first, so a result arriving now is either taken here
+                // or refused to the sender (which then closes the handle).
+                rx.close();
+                match rx.try_recv() {
+                    Ok(result) => result,
+                    Err(_) => {
+                        return Err(format!(
+                            "SCardConnect did not return within {}s",
+                            CONNECT_TIMEOUT.as_secs()
+                        )
+                        .into())
+                    }
+                }
+            }
+        };
+        let card = connected?;
         debug!(
             "Card successfully created for reader: '{}'",
             reader_name.to_string_lossy()
         );
 
-        let reader_name: Arc<CStr> = Arc::from(reader_name.to_owned());
         Ok(Self {
             inner: Arc::new(CardCell {
                 slot: Mutex::new(Some(card)),
