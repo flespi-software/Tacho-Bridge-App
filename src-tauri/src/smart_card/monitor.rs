@@ -151,6 +151,10 @@ pub fn sc_monitor() {
     // PCSC stack (unavailable daemon, polkit denial, panicking FFI) does not
     // flood the log; a pass that ran normally resets the delay.
     let mut retry_delay = MONITOR_RETRY_MIN;
+    // The context error last reported: a lasting one (no PC/SC service on a
+    // rack-only Windows station, no pcscd on Linux) is retried every few
+    // seconds for as long as it lasts, and is logged in full once.
+    let mut reported_error: Option<pcsc::Error> = None;
     loop {
         // One full context lifecycle per pass. A panic anywhere inside (PCSC
         // FFI, event emission, config I/O) must not silently kill card
@@ -158,12 +162,14 @@ pub fn sc_monitor() {
         // monitor. Catch it, log it, start a fresh pass.
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(monitor_pass)) {
             Ok(Ok(PassEnd::Rescan)) => {
+                reported_error = None;
                 // Deliberate restart (rescan requested, or the monitored
                 // window closed normally): re-establish immediately.
                 retry_delay = MONITOR_RETRY_MIN;
                 continue;
             }
             Ok(Ok(PassEnd::Failed { was_healthy })) => {
+                reported_error = None;
                 // A pass that watched readers normally (for days, maybe)
                 // before failing starts the backoff over: only consecutive
                 // failures should push it towards the maximum.
@@ -187,22 +193,42 @@ pub fn sc_monitor() {
                     block_on(evict_vanished_readers(&[]));
                     retry_delay = MONITOR_RETRY_MIN;
                 }
-                error!(
-                    "Failed to establish context: {:?}. Retrying in {} seconds...",
-                    e,
-                    retry_delay.as_secs()
-                );
-                if e == pcsc::Error::SecurityViolation {
-                    error!(
-                        "SecurityViolation means the PC/SC daemon denied this process access. \
-                         On Linux pcscd is usually guarded by polkit, which only allows clients \
-                         from an active local desktop session - processes started inside a \
-                         container, over SSH or as a service are rejected. Run the app from a \
-                         local session, or add a polkit rule / start pcscd with --disable-polkit."
+                if reported_error == Some(e) {
+                    debug!(
+                        "Failed to establish context: {:?}. Retrying in {} seconds...",
+                        e,
+                        retry_delay.as_secs()
                     );
+                } else {
+                    reported_error = Some(e);
+                    if pcsc_service_gone(e) {
+                        // Routine on a station without a reader: said once,
+                        // the retries go on quietly until the state changes.
+                        warn!(
+                            "PC/SC service is not running ({:?}): no readers. Checking again every {} seconds...",
+                            e,
+                            retry_delay.as_secs()
+                        );
+                    } else {
+                        error!(
+                            "Failed to establish context: {:?}. Retrying in {} seconds...",
+                            e,
+                            retry_delay.as_secs()
+                        );
+                    }
+                    if e == pcsc::Error::SecurityViolation {
+                        error!(
+                            "SecurityViolation means the PC/SC daemon denied this process access. \
+                             On Linux pcscd is usually guarded by polkit, which only allows clients \
+                             from an active local desktop session - processes started inside a \
+                             container, over SSH or as a service are rejected. Run the app from a \
+                             local session, or add a polkit rule / start pcscd with --disable-polkit."
+                        );
+                    }
                 }
             }
             Err(panic) => {
+                reported_error = None;
                 let msg = panic
                     .downcast_ref::<&str>()
                     .map(|s| s.to_string())
