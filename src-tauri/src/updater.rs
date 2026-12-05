@@ -262,11 +262,13 @@ const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// `INSTALL_IN_PROGRESS` set and block every later install for good.
 const DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
-/// Unattended update loop, spawned once at startup and running for the whole
-/// app lifetime. Does nothing while the `auto_install_updates` setting is off.
-/// When on: re-checks the channel manifest at most once an hour, and installs
-/// a found update (parked in `PENDING_UPDATE` by the shared check path) as
-/// soon as the card link has been quiet for `AUTO_INSTALL_QUIET_SECS` — an
+/// Update loop, spawned once at startup and running for the whole app
+/// lifetime. Re-checks the channel manifest at most once an hour whatever the
+/// `auto_install_updates` setting says: with it off, that check is what still
+/// announces a release published while the app runs for weeks. With it on,
+/// the loop also installs a found update (parked in `PENDING_UPDATE` by the
+/// shared check path) as soon as the card link has been quiet for
+/// `AUTO_INSTALL_QUIET_SECS` — an
 /// install restarts the app, and a restart mid-authentication would break the
 /// VU's session. While cards stay busy the install is re-attempted every tick.
 pub async fn auto_update_loop(app: AppHandle) {
@@ -279,20 +281,26 @@ pub async fn auto_update_loop(app: AppHandle) {
             crate::config::CacheSection::Updates,
             "auto_install_updates",
         ) == "true";
-        if !enabled {
-            continue;
-        }
 
-        // Look for a new version when the hourly budget allows and nothing
-        // installable is already waiting.
+        // Look for a new version when the hourly budget allows. With
+        // auto-install on, not while an installable update is waiting: it is
+        // about to be installed. With it off, a parked update stops nothing:
+        // a newer release is announced in its place, while the same version
+        // found again is not announced twice (see `perform_check`).
         let nothing_installable = PENDING_UPDATE
             .lock()
             .await
             .as_ref()
             .is_none_or(|pending| pending.gave_up_at.is_some());
-        if nothing_installable && last_network_check.elapsed() >= AUTO_CHECK_MIN_INTERVAL {
+        if (nothing_installable || !enabled)
+            && last_network_check.elapsed() >= AUTO_CHECK_MIN_INTERVAL
+        {
             last_network_check = std::time::Instant::now();
             let _ = perform_check(&app, None).await;
+        }
+
+        if !enabled {
+            continue;
         }
 
         // Install the parked update once the card link is quiet. Skip the tick
