@@ -115,7 +115,8 @@ fn lock_map<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 ///
 /// With `restart` (the settings dialog, `app_connect::reconnect_everything`),
 /// every card session is ended and the monitor rescans, so the still-inserted
-/// cards are registered again with fresh config. Without it (a card removed
+/// cards are registered again with fresh config; the app-level connection is
+/// rebuilt as well. Without it (a card removed
 /// from the config on Linux), the readers are swept once, as they are, by
 /// this command itself.
 ///
@@ -131,9 +132,14 @@ pub async fn manual_sync_cards(_readername: String, restart: bool) -> Result<(),
 
         // Wake the monitor for a full rescan: the still-inserted cards get
         // re-registered with fresh config (e.g. the new server host) without
-        // a physical re-plug. The app-level connection is restarted separately
-        // by the frontend via the app_connection command.
+        // a physical re-plug.
         request_rescan();
+
+        // The drain above took the app-level connection too: it is rebuilt
+        // here, in the same command. Left to a second call from the window,
+        // a webview reloading in between would leave the app with no server
+        // connection (racks and server commands down) until a restart.
+        crate::app_connect::app_connection().await;
 
         return Ok(());
     }

@@ -44,13 +44,13 @@ fn is_current_app_session(session_id: u64) -> bool {
 /// failure must not keep the app connection from moving.
 pub async fn reconnect_everything(reason: &str) {
     log::info!("[CONN] phase=reconnect_all reason={}", reason);
+    // Rebuilds the app connection too (see `manual_sync_cards`).
     if let Err(e) = crate::smart_card::manual_sync_cards(String::new(), true).await {
         log::warn!(
             "[CONN] phase=reconnect_all step=cards status=failed err={}",
             e
         );
     }
-    app_connection().await;
     crate::com_port::restart_rack_links(reason);
 }
 

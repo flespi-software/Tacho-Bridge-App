@@ -597,19 +597,13 @@ const saveServerConfig = async () => {
   // Credentials that were not applied changed nothing to reconnect for.
   if (!serverChanged && !(credentialsChanged && credentialsApplied)) return
 
-  // Reconnect steps run after a confirmed save, each on its own: a PCSC sync
-  // failure (e.g. the smart-card service is down) must not prevent the app
-  // connection from moving to the new broker.
+  // One backend command restarts the card sessions and the app connection:
+  // split over two calls, a webview reloading in between left the app with
+  // no server connection at all.
   try {
     await invoke('manual_sync_cards', { readername: '', restart: true })
   } catch (error) {
-    console.error('Card sync after settings save failed:', error)
-    notifyWarn('Settings saved, but card sync failed', error)
-  }
-  try {
-    await invoke('app_connection')
-  } catch (error) {
-    console.error('App reconnect after settings save failed:', error)
+    console.error('Reconnect after settings save failed:', error)
     notifyWarn('Settings saved, but reconnect failed', error)
   }
 }
