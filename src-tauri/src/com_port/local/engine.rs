@@ -411,7 +411,14 @@ impl EngineState {
             if access::auth_active(&ctx.port, slot) {
                 continue;
             }
-            if confirmed_empty(&ctx.profile, &ctx.port, slot, &ctx.log_header).await {
+            let now = Instant::now();
+            if !self.slots[index].removal_retry.due(now) {
+                continue;
+            }
+            if !confirmed_empty(&ctx.profile, &ctx.port, slot, &ctx.log_header).await {
+                // no answer, or "not empty": asked again after a pause
+                self.slots[index].removal_retry.failed(now);
+            } else {
                 log::info!(
                     "{} [LOCAL] status=card_removed slot={} card_id={}",
                     ctx.log_header,
@@ -629,10 +636,27 @@ impl EngineState {
                 self.slots[index].led = Some(Led::Off);
                 continue;
             }
+            let now = Instant::now();
+            let state = &mut self.slots[index];
+            if state.led_retry_for == Some(wanted) && !state.led_retry.due(now) {
+                continue;
+            }
             if template.is_none()
                 || write_led(&ctx.profile, &ctx.port, template, slot, &ctx.log_header).await
             {
-                self.slots[index].led = Some(wanted);
+                let state = &mut self.slots[index];
+                state.led = Some(wanted);
+                state.led_retry.reset();
+                state.led_retry_for = None;
+            } else {
+                // A reader that does not take the write is asked again after
+                // a pause, not on every poll.
+                let state = &mut self.slots[index];
+                if state.led_retry_for != Some(wanted) {
+                    state.led_retry.reset();
+                    state.led_retry_for = Some(wanted);
+                }
+                state.led_retry.failed(now);
             }
         }
     }

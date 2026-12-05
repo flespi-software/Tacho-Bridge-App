@@ -13,6 +13,9 @@ use super::profile::{Class, Profile};
 /// be ready yet and read fine a moment later.
 const IDENTIFY_RETRY_INITIAL: Duration = Duration::from_secs(2);
 const IDENTIFY_RETRY_MAX: Duration = Duration::from_secs(600);
+/// Ceiling of the pause between attempts of a slot command its reader keeps
+/// failing (see `SlotRetry`).
+const SLOT_RETRY_MAX: Duration = Duration::from_secs(60);
 
 /// Ceiling of the status poll interval while its exchanges keep failing.
 const POLL_BACKOFF_MAX: Duration = Duration::from_secs(30);
@@ -63,6 +66,40 @@ pub(super) struct SlotState {
     pub(super) led: Option<Led>,
     /// An authentication ran on the slot since its indicator was written.
     pub(super) was_active: bool,
+    /// Removal probes of a known card whose slot reads empty.
+    pub(super) removal_retry: SlotRetry,
+    /// Writes of the indicator `led_retry_for` that the reader did not take.
+    pub(super) led_retry: SlotRetry,
+    pub(super) led_retry_for: Option<Led>,
+}
+
+/// Backoff of a command a slot's reader keeps failing: a removal probe or an
+/// indicator write. The status exchange of the rack succeeds all the while,
+/// so the poll itself never slows down — without this, a dead reader that
+/// still had a card is asked again on every poll, each time waiting out its
+/// slot deadline on the shared port (and logging a failed exchange).
+#[derive(Clone, Debug, Default)]
+pub(super) struct SlotRetry {
+    failures: u32,
+    at: Option<Instant>,
+}
+
+impl SlotRetry {
+    /// True when the next attempt may run at `now`.
+    pub(super) fn due(&self, now: Instant) -> bool {
+        self.at.is_none_or(|at| now >= at)
+    }
+
+    /// Records a failed attempt: the next one waits 2, 4, 8 … seconds, up to
+    /// `SLOT_RETRY_MAX`.
+    pub(super) fn failed(&mut self, now: Instant) {
+        self.failures = self.failures.saturating_add(1);
+        self.at = Some(now + identify_retry_delay(self.failures).min(SLOT_RETRY_MAX));
+    }
+
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
 }
 
 impl Default for SlotState {
@@ -79,6 +116,9 @@ impl Default for SlotState {
             retry_at: None,
             led: None,
             was_active: false,
+            removal_retry: SlotRetry::default(),
+            led_retry: SlotRetry::default(),
+            led_retry_for: None,
         }
     }
 }
@@ -118,6 +158,8 @@ pub(super) fn observe(
 /// retry schedule of its failed identifications.
 pub(super) fn on_reading_change(state: &mut SlotState, from: Class, to: Class) {
     if state.card.is_some() {
+        // a fresh reading of the slot: its reader is asked again at once
+        state.removal_retry.reset();
         if !to.has_card() {
             state.suspect = true;
         }
@@ -143,6 +185,7 @@ pub(super) fn clear_failure(state: &mut SlotState) {
 pub(super) fn on_rack_event(state: &mut SlotState, now: Instant) {
     if state.card.is_some() {
         state.suspect = true;
+        state.removal_retry.reset();
     } else if let Some(at) = state.retry_at {
         state.retry_at = Some(at.min(now + IDENTIFY_RETRY_INITIAL));
     }
@@ -170,6 +213,9 @@ pub(super) fn forget_card(state: &mut SlotState) {
     state.card = None;
     state.suspect = false;
     state.led = None;
+    state.removal_retry.reset();
+    state.led_retry.reset();
+    state.led_retry_for = None;
     clear_failure(state);
 }
 
@@ -442,5 +488,22 @@ mod tests {
         assert_eq!(identify_retry_delay(1), Duration::from_secs(2));
         assert_eq!(identify_retry_delay(3), Duration::from_secs(8));
         assert_eq!(identify_retry_delay(30), IDENTIFY_RETRY_MAX);
+    }
+
+    #[test]
+    fn slot_retry_backs_off_up_to_its_ceiling_and_resets() {
+        let now = Instant::now();
+        let mut retry = SlotRetry::default();
+        assert!(retry.due(now));
+        retry.failed(now);
+        assert!(!retry.due(now + Duration::from_secs(1)));
+        assert!(retry.due(now + Duration::from_secs(2)));
+        for _ in 0..20 {
+            retry.failed(now);
+        }
+        assert!(!retry.due(now + SLOT_RETRY_MAX - Duration::from_millis(1)));
+        assert!(retry.due(now + SLOT_RETRY_MAX));
+        retry.reset();
+        assert!(retry.due(now));
     }
 }
