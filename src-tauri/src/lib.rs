@@ -467,6 +467,10 @@ pub fn run() {
                     logger::replay_access_warning();
                     com_port::replay_port_busy();
 
+                    // A continuous slot blink is stopped by its dialog, which
+                    // went with the previous page.
+                    com_port::stop_all_slot_blinks();
+
                     // Still running on an empty config (the startup load
                     // failed): say so again, and retry the load right away —
                     // the user is at the window now, possibly having just

@@ -51,7 +51,7 @@ use shutdown::ShutdownSlots;
 
 // Re-exported for the rest of `com_port`: with `start`, `stop` and the queries
 // below, the only entry points of the local engine.
-pub(super) use blink::{blink, stop_blink};
+pub(super) use blink::{blink, cancel_all_blinks, stop_blink};
 pub(super) use shutdown::{prepare_indicator_shutdown, shutdown_estimate, turn_off_indicators};
 
 /// One running engine: its task, the profile text it was started with and

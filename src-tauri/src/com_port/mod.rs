@@ -286,6 +286,12 @@ pub async fn blink_rack_slot(
         .map_err(String::from)
 }
 
+/// Stops every slot blink: called when a window (re)loads, since only an
+/// open blink dialog can stop a continuous blink and the old page is gone.
+pub fn stop_all_slot_blinks() {
+    local::cancel_all_blinks();
+}
+
 #[tauri::command]
 pub async fn stop_blink_rack_slot(rack_id: String, slot: u16) -> Result<(), String> {
     local::stop_blink(&rack_id, slot)

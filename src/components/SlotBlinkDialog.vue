@@ -117,6 +117,7 @@ const ERRORS: Record<string, string> = {
   no_indicator: 'The rack profile has no indicator commands, so slots cannot blink.',
   bad_slot: 'The rack has no such slot.',
   rack_gone: 'The rack has disconnected. Blinking has stopped.',
+  time_limit: 'Blinking stopped after 10 minutes.',
 }
 
 function stopTimer(): void {

@@ -18,6 +18,13 @@ use super::ENGINES;
 /// so the rhythm keeps steady even while other slots authenticate.
 const BLINK_HALF: Duration = Duration::from_millis(250);
 const BLINK_HALVES: u32 = 24;
+/// Ceiling of a continuous blink. The window stops it when its dialog closes,
+/// but a webview that reloads or dies skips that: the blink would run for the
+/// rest of the uptime, four indicator writes a second on the shared port, and
+/// keep the card put into that slot from being identified.
+const CONTINUOUS_BLINK_MAX: Duration = Duration::from_secs(10 * 60);
+const CONTINUOUS_BLINK_HALVES: u32 =
+    (CONTINUOUS_BLINK_MAX.as_millis() / BLINK_HALF.as_millis()) as u32;
 
 lazy_static::lazy_static! {
     /// Slot blinks by rack id and slot: an entry stays after its blink ended
@@ -146,6 +153,9 @@ pub(in crate::com_port) async fn blink(
             if !until_stopped && halves >= BLINK_HALVES {
                 break "done";
             }
+            if until_stopped && halves >= CONTINUOUS_BLINK_HALVES {
+                break "time_limit";
+            }
             show_on = !show_on;
             let template = if show_on { &on } else { &other };
             if !write_led(&profile, &port, Some(template), slot, &log_header).await {
@@ -193,6 +203,14 @@ pub(in crate::com_port) async fn stop_blink(rack_id: &str, slot: u16) -> Result<
         }
     }
     Ok(())
+}
+
+/// Cancels every running slot blink of every rack. A freshly loaded window
+/// has no dialog that could stop a blink the previous page started.
+pub(in crate::com_port) fn cancel_all_blinks() {
+    for control in lock(&BLINKS).values() {
+        let _ = control.cancel.send(true);
+    }
 }
 
 /// Cancels every running slot blink of a rack: each darkens its slot and ends as stopped.
