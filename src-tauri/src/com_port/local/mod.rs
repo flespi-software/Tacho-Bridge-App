@@ -39,6 +39,7 @@ mod test_profile;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::LazyLock;
 use tauri::async_runtime::{self, JoinHandle};
 
 use super::transport::SharedPort;
@@ -69,11 +70,9 @@ struct Engine {
 /// leaves behind is still its own.
 static NEXT_ARMING: AtomicU64 = AtomicU64::new(1);
 
-lazy_static::lazy_static! {
-    /// Engines of the racks in local mode, keyed by rack id.
-    static ref ENGINES: std::sync::Mutex<HashMap<String, Engine>> =
-        std::sync::Mutex::new(HashMap::new());
-}
+/// Engines of the racks in local mode, keyed by rack id.
+static ENGINES: LazyLock<std::sync::Mutex<HashMap<String, Engine>>> =
+    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Whether the rack is run locally right now.
 pub(super) fn is_active(rack_id: &str) -> bool {

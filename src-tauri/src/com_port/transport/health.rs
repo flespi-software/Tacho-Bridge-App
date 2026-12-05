@@ -4,6 +4,7 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use serialport::SerialPort;
@@ -28,22 +29,20 @@ struct PortHealth {
     last_failed_op: Option<Instant>,
 }
 
-lazy_static::lazy_static! {
-    /// Health of every linked port. A USB brown-out or a cable reseat inside
-    /// one presence poll brings the device back under the SAME name, so the
-    /// monitor sees no change while our handle is dead: every write fails
-    /// from then on. Counting the I/O errors per port is what lets the monitor
-    /// notice and reopen it (see `port_failed_ops`). Plain timeouts are not
-    /// faults — a silent device is a protocol matter, not a dead handle.
-    static ref PORT_HEALTH: std::sync::Mutex<std::collections::HashMap<usize, PortHealth>> =
-        std::sync::Mutex::new(std::collections::HashMap::new());
+/// Health of every linked port. A USB brown-out or a cable reseat inside
+/// one presence poll brings the device back under the SAME name, so the
+/// monitor sees no change while our handle is dead: every write fails
+/// from then on. Counting the I/O errors per port is what lets the monitor
+/// notice and reopen it (see `port_failed_ops`). Plain timeouts are not
+/// faults — a silent device is a protocol matter, not a dead handle.
+static PORT_HEALTH: LazyLock<std::sync::Mutex<std::collections::HashMap<usize, PortHealth>>> =
+    LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
-    /// Ports whose rack was unlinked (`release_port`), held weakly: an entry
-    /// lives exactly as long as an operation still holds the port, so its
-    /// `port_key` cannot be confused with a later port at the same address.
-    static ref RELEASED_PORTS: std::sync::Mutex<Vec<(usize, WeakPort)>> =
-        std::sync::Mutex::new(Vec::new());
-}
+/// Ports whose rack was unlinked (`release_port`), held weakly: an entry
+/// lives exactly as long as an operation still holds the port, so its
+/// `port_key` cannot be confused with a later port at the same address.
+static RELEASED_PORTS: LazyLock<std::sync::Mutex<Vec<(usize, WeakPort)>>> =
+    LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
 
 /// Identity of an open port for `PORT_HEALTH`: the address of the boxed port
 /// object, stable for as long as the port stays open. Computable both from the

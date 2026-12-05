@@ -24,7 +24,8 @@ use super::types::{
 /// different identity on the platform.
 fn salvage_config(contents: &str) -> ConfigurationFile {
     let mut config = generate_default_config();
-    let Ok(serde_yaml::Value::Mapping(root)) = serde_yaml::from_str::<serde_yaml::Value>(contents)
+    let Ok(serde_norway::Value::Mapping(root)) =
+        serde_norway::from_str::<serde_norway::Value>(contents)
     else {
         return config;
     };
@@ -40,7 +41,7 @@ fn salvage_config(contents: &str) -> ConfigurationFile {
             None => log::error!("config: server section not recoverable (no host)"),
         }
     }
-    if let Some(serde_yaml::Value::Mapping(cards)) = root.get("cards").cloned() {
+    if let Some(serde_norway::Value::Mapping(cards)) = root.get("cards").cloned() {
         config.cards = cards_from_mapping(cards);
     }
     for (key, slot) in [
@@ -55,11 +56,11 @@ fn salvage_config(contents: &str) -> ConfigurationFile {
 /// The server block of a damaged config, field by field: one mistyped field
 /// (`auth_enabled: yes`) must not cost the host and the credentials. `None`
 /// without a usable host.
-fn salvage_server(server: &serde_yaml::Value) -> Option<ServerConfig> {
+fn salvage_server(server: &serde_norway::Value) -> Option<ServerConfig> {
     // The text a scalar was meant to be (see `lenient_opt_string`).
     let text = |key: &str| match server.get(key)? {
-        serde_yaml::Value::String(text) => Some(text.clone()),
-        serde_yaml::Value::Number(number) if number.is_u64() => Some(number.to_string()),
+        serde_norway::Value::String(text) => Some(text.clone()),
+        serde_norway::Value::Number(number) if number.is_u64() => Some(number.to_string()),
         _ => None,
     };
     let host = text("host").filter(|host| !host.is_empty())?;
@@ -124,7 +125,7 @@ pub fn init_config() -> io::Result<()> {
     let config: ConfigurationFile;
     // Whether the file on disk still matches what we would write. A config that
     // parsed cleanly and needs no field change is left byte-for-byte alone:
-    // rewriting it round-trips through serde_yaml, which drops comments and
+    // rewriting it round-trips through the YAML library, which drops comments and
     // reorders keys in a file the user may hand-edit. Only a real change
     // earns a write.
     let mut needs_save = true;
@@ -150,7 +151,7 @@ pub fn init_config() -> io::Result<()> {
         let (contents, parsed) = match String::from_utf8(fs::read(&config_path)?) {
             Ok(text) => {
                 let parsed =
-                    serde_yaml::from_str::<ConfigurationFile>(&text).map_err(|e| e.to_string());
+                    serde_norway::from_str::<ConfigurationFile>(&text).map_err(|e| e.to_string());
                 (text, parsed)
             }
             Err(e) => (
@@ -277,7 +278,7 @@ cards:
   GOODCARD00000001:
     iccid: "1111"
 "#;
-        assert!(serde_yaml::from_str::<ConfigurationFile>(yaml).is_err());
+        assert!(serde_norway::from_str::<ConfigurationFile>(yaml).is_err());
         let cfg = salvage_config(yaml);
         assert_eq!(cfg.ident.as_deref(), Some("TBA1234567890123"));
         assert_eq!(

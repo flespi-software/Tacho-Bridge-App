@@ -313,6 +313,8 @@ mod tests {
         assert_eq!(digest.len(), 8);
         assert_eq!(digest, frame_digest("c0de01")); // case-insensitive input
         assert_ne!(digest, frame_digest("C0DE02"));
+        // the first four bytes of SHA-256, reference from `shasum -a 256`
+        assert_eq!(frame_digest("ABCD"), "123d4c7e");
         assert!(!digest.contains("C0DE"));
     }
 

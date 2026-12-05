@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use log::{debug, error, info, warn};
-use once_cell::sync::OnceCell;
 use pcsc::{Card, Context, Disposition, Protocols, Scope, ShareMode};
+use std::sync::OnceLock;
 use tauri::async_runtime::Mutex;
 
 use super::monitor::request_rescan;
@@ -158,7 +158,7 @@ pub struct ManagedCard {
     reader_name: Arc<CStr>,
     /// The T protocol the handle is connected with (see `switch_protocol`).
     pub(super) protocol: Protocols,
-    pub iccid: OnceCell<String>,
+    pub iccid: OnceLock<String>,
     /// The `TASK_POOL` entry this card serves (see `bind_session`).
     session_id: Option<u64>,
     /// That entry's retirement flag (`ProcessingCard::retired`).
@@ -229,7 +229,7 @@ impl ManagedCard {
             }),
             reader_name,
             protocol,
-            iccid: OnceCell::new(),
+            iccid: OnceLock::new(),
             session_id: None,
             retired: Arc::new(AtomicBool::new(false)),
         })

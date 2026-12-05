@@ -28,20 +28,20 @@ tauri = { version = "2.2.4", features = ["tray-icon"] }
 log = "0.4"
 pcsc = "2.9.0"
 hex = "0.4.3"
-sha2 = "0.10" # frame digests in the debug log (already a transitive dependency)
+sha2 = "0.11" # frame digests in the debug log, card list hashes for the server sync
 rumqttc = "0.25.1"
 # Formats a record into one buffer before taking the logger lock: one write
 # per line, and a panicking argument cannot fire inside the lock.
 fern = { version = "0.7.1", features = ["meta-logging-in-format"] }
 chrono = "0.4.39"
-serde_yaml = "0.9.34"
-lazy_static = "1.5.0"
+# serde_yaml is unmaintained (archived, "+deprecated"); serde_norway is its
+# maintained fork with the same API and the same output.
+serde_norway = "0.9.42"
 sys-info = "0.9.1"
-once_cell = "1.21.3"
 serialport = "4.8.1"
 # Log upload for the fetch_logs server command: the log slice is delivered as
 # a zip archive (the server-side media pipeline accepts zip only).
-zip = { version = "8", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 # A second running instance can't share the rack's COM port (exclusive open on
 # Windows) — it just fights the first one for it. Block it and focus the
 # existing window instead.

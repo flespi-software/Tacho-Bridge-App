@@ -1,9 +1,9 @@
 // ───── Std Lib ─────
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::LazyLock;
 use std::sync::Mutex;
 
 // ───── External Crates ─────
-use lazy_static::lazy_static;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
@@ -12,9 +12,7 @@ use crate::config::CardConfig;
 
 // Global application handle used for emitting events from anywhere.
 // Wrapped in a Mutex to ensure safe concurrent access.
-lazy_static! {
-    static ref APP_HANDLE: Mutex<Option<AppHandle>> = Mutex::new(None);
-}
+static APP_HANDLE: LazyLock<Mutex<Option<AppHandle>>> = LazyLock::new(|| Mutex::new(None));
 
 /// Locks [`APP_HANDLE`], recovering the inner value if an earlier panic
 /// poisoned the mutex — a cascading panic here would silently kill every
@@ -133,18 +131,14 @@ pub fn card_emit_event(
 // re-reports only cards that are not served yet — a card with a live session
 // is left alone, so a reloaded webview would not see it until its next MQTT
 // event. Replayed on `frontend-loaded` instead.
-lazy_static! {
-    static ref READER_STATES: Mutex<std::collections::BTreeMap<String, TachoState>> =
-        Mutex::new(std::collections::BTreeMap::new());
-}
+static READER_STATES: LazyLock<Mutex<std::collections::BTreeMap<String, TachoState>>> =
+    LazyLock::new(|| Mutex::new(std::collections::BTreeMap::new()));
 
-lazy_static! {
-    /// Reader cards the server refused to serve, by card number, with the
-    /// reason. Kept apart from the reader states: every state event of the
-    /// card carries it, whichever task emits the event.
-    static ref CARD_PROBLEMS: Mutex<std::collections::HashMap<String, String>> =
-        Mutex::new(std::collections::HashMap::new());
-}
+/// Reader cards the server refused to serve, by card number, with the
+/// reason. Kept apart from the reader states: every state event of the
+/// card carries it, whichever task emits the event.
+static CARD_PROBLEMS: LazyLock<Mutex<std::collections::HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
 /// Sets or clears the reason the server does not serve a reader card and
 /// re-emits the state of the reader that holds it.
@@ -398,10 +392,8 @@ pub struct RackState {
 // cached and re-emitted when the frontend (re)loads. BTreeMap: the emitted
 // list is ordered by rack id (i.e. by device serial), so the UI order is
 // stable across updates and restarts.
-lazy_static! {
-    static ref RACK_STATES: Mutex<std::collections::BTreeMap<String, RackState>> =
-        Mutex::new(std::collections::BTreeMap::new());
-}
+static RACK_STATES: LazyLock<Mutex<std::collections::BTreeMap<String, RackState>>> =
+    LazyLock::new(|| Mutex::new(std::collections::BTreeMap::new()));
 
 /// Emits the full rack list to the frontend (event `rack-state`). The payload
 /// is always every known rack, so the frontend replaces its list wholesale and

@@ -86,8 +86,8 @@ fn sync_lenient<'de, D>(deserializer: D) -> Result<Option<SyncState>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    let value = serde_yaml::Value::deserialize(deserializer)?;
-    Ok(serde_yaml::from_value::<Option<SyncState>>(value)
+    let value = serde_norway::Value::deserialize(deserializer)?;
+    Ok(serde_norway::from_value::<Option<SyncState>>(value)
         .ok()
         .flatten())
 }
@@ -98,7 +98,7 @@ fn cards_or_empty<'de, D>(deserializer: D) -> Result<HashMap<String, CardConfig>
 where
     D: serde::Deserializer<'de>,
 {
-    let maybe: Option<serde_yaml::Mapping> = Option::deserialize(deserializer)?;
+    let maybe: Option<serde_norway::Mapping> = Option::deserialize(deserializer)?;
     Ok(maybe.map(cards_from_mapping).unwrap_or_default())
 }
 
@@ -106,12 +106,12 @@ where
 /// hand-typed `expire: "2026-01-01"`, a numeric card-number key) costs only
 /// that card instead of failing the whole parse — which would reset the file
 /// and wipe the server host, every other card and the device ident.
-pub(super) fn cards_from_mapping(mapping: serde_yaml::Mapping) -> HashMap<String, CardConfig> {
+pub(super) fn cards_from_mapping(mapping: serde_norway::Mapping) -> HashMap<String, CardConfig> {
     let mut cards = HashMap::with_capacity(mapping.len());
     for (key, value) in mapping {
         let card_number = match &key {
-            serde_yaml::Value::String(s) => s.clone(),
-            serde_yaml::Value::Number(n) => n.to_string(),
+            serde_norway::Value::String(s) => s.clone(),
+            serde_norway::Value::Number(n) => n.to_string(),
             other => {
                 log::error!("config: skipping a card with an invalid key {:?}", other);
                 continue;
@@ -119,11 +119,11 @@ pub(super) fn cards_from_mapping(mapping: serde_yaml::Mapping) -> HashMap<String
         };
         // A key with no value (`CARD123:`) is a card typed in by hand.
         let value = if value.is_null() {
-            serde_yaml::Value::Mapping(serde_yaml::Mapping::new())
+            serde_norway::Value::Mapping(serde_norway::Mapping::new())
         } else {
             value
         };
-        match serde_yaml::from_value::<CardConfig>(value.clone()) {
+        match serde_norway::from_value::<CardConfig>(value.clone()) {
             Ok(card) => {
                 cards.insert(card_number, card);
             }
@@ -134,7 +134,7 @@ pub(super) fn cards_from_mapping(mapping: serde_yaml::Mapping) -> HashMap<String
                     "config: skipping malformed card {} ({}): {}",
                     card_number,
                     e,
-                    serde_yaml::to_string(&value).unwrap_or_default().trim()
+                    serde_norway::to_string(&value).unwrap_or_default().trim()
                 );
             }
         }
@@ -148,7 +148,7 @@ fn dark_theme_lenient<'de, D>(deserializer: D) -> Result<DarkTheme, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    let value = serde_yaml::Value::deserialize(deserializer)?;
+    let value = serde_norway::Value::deserialize(deserializer)?;
     Ok(dark_theme_from_label(value.as_str().unwrap_or_default()))
 }
 
@@ -206,10 +206,10 @@ fn lenient_opt_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Erro
 where
     D: serde::Deserializer<'de>,
 {
-    match serde_yaml::Value::deserialize(deserializer)? {
-        serde_yaml::Value::Null => Ok(None),
-        serde_yaml::Value::String(text) => Ok(Some(text)),
-        serde_yaml::Value::Number(number) if number.is_u64() => Ok(Some(number.to_string())),
+    match serde_norway::Value::deserialize(deserializer)? {
+        serde_norway::Value::Null => Ok(None),
+        serde_norway::Value::String(text) => Ok(Some(text)),
+        serde_norway::Value::Number(number) if number.is_u64() => Ok(Some(number.to_string())),
         other => Err(serde::de::Error::custom(format!(
             "expected a string, found {:?}",
             other
@@ -350,13 +350,13 @@ mod tests {
         // failed the whole parse and reset the config, wiping host and cards.
         let with_null_cards = "name: tba\nversion: 1.0.0\ndescription: d\nserver:\n  host: example.com:1883\ncards:\n";
         let parsed: ConfigurationFile =
-            serde_yaml::from_str(with_null_cards).expect("null cards must parse");
+            serde_norway::from_str(with_null_cards).expect("null cards must parse");
         assert!(parsed.cards.is_empty());
         assert_eq!(parsed.server.unwrap().host, "example.com:1883");
 
         let without_cards = "name: tba\nversion: 1.0.0\ndescription: d\n";
         let parsed: ConfigurationFile =
-            serde_yaml::from_str(without_cards).expect("missing cards must parse");
+            serde_norway::from_str(without_cards).expect("missing cards must parse");
         assert!(parsed.cards.is_empty());
     }
 
@@ -434,8 +434,8 @@ mod tests {
             company_address: None,
             last_auth: None,
         };
-        let yaml = serde_yaml::to_string(&card).expect("ser");
-        let back: CardConfig = serde_yaml::from_str(&yaml).expect("de");
+        let yaml = serde_norway::to_string(&card).expect("ser");
+        let back: CardConfig = serde_norway::from_str(&yaml).expect("de");
         assert_eq!(back.iccid, "1234567890123456");
         assert!(back.expire.is_none());
         assert!(back.last_auth.is_none());
@@ -460,7 +460,7 @@ cards:
     iccid: "3333"
   EMPTYCARD0000003:
 "#;
-        let cfg: ConfigurationFile = serde_yaml::from_str(yaml).expect("lenient parse");
+        let cfg: ConfigurationFile = serde_norway::from_str(yaml).expect("lenient parse");
         assert_eq!(cfg.ident.as_deref(), Some("TBA1234567890123"));
         assert!(matches!(
             cfg.appearance.as_ref().map(|a| &a.dark_theme),
@@ -485,7 +485,7 @@ cards:
     iccid: "8899AABBCCDDEEFF"
     name: Truck 7
 "#;
-        let cfg: ConfigurationFile = serde_yaml::from_str(yaml).expect("lenient parse");
+        let cfg: ConfigurationFile = serde_norway::from_str(yaml).expect("lenient parse");
         assert_eq!(cfg.cards["CARD000000000001"].iccid, "1122334455667788");
         assert_eq!(cfg.cards["CARD000000000001"].name.as_deref(), Some("2024"));
         // leading zeros survive: such a scalar is a string in YAML 1.2

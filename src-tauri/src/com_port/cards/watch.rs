@@ -6,6 +6,7 @@ use rumqttc::v5::mqttbytes::QoS;
 use rumqttc::v5::AsyncClient;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::LazyLock;
 use std::time::Duration;
 use tauri::async_runtime::{self, JoinHandle};
 
@@ -28,11 +29,9 @@ struct RackWatch {
 /// Arming tokens of the presence watches (see `RackWatch::arming`).
 static NEXT_WATCH_ARMING: AtomicU64 = AtomicU64::new(1);
 
-lazy_static::lazy_static! {
-    /// Card presence watch tasks, one per connected rack, keyed by rack id.
-    static ref RACK_WATCH_TASKS: std::sync::Mutex<HashMap<String, RackWatch>> =
-        std::sync::Mutex::new(HashMap::new());
-}
+/// Card presence watch tasks, one per connected rack, keyed by rack id.
+static RACK_WATCH_TASKS: LazyLock<std::sync::Mutex<HashMap<String, RackWatch>>> =
+    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Removes the map entry of a watch that ended by itself, but only if the
 /// entry is still that watch's own.

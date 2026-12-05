@@ -2,6 +2,7 @@
 //! traffic to go quiet before an install restarts the application.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::LazyLock;
 use std::time::Instant;
 
 /// Sentinel for "no card exchange has happened in this process yet". Distinct
@@ -22,11 +23,9 @@ const CARD_ACTIVITY_NONE: u64 = u64::MAX;
 /// mid-authentication (a backward step would block updates just as wrongly).
 static LAST_CARD_ACTIVITY_SECS: AtomicU64 = AtomicU64::new(CARD_ACTIVITY_NONE);
 
-lazy_static::lazy_static! {
-    /// Monotonic origin for `LAST_CARD_ACTIVITY_SECS`. `Instant` is not const-
-    /// constructible, so the origin is captured on first use.
-    static ref PROCESS_START: Instant = Instant::now();
-}
+/// Monotonic origin for `LAST_CARD_ACTIVITY_SECS`. `Instant` is not const-
+/// constructible, so the origin is captured on first use.
+static PROCESS_START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 fn monotonic_now_secs() -> u64 {
     PROCESS_START.elapsed().as_secs()

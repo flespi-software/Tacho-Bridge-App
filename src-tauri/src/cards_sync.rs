@@ -862,6 +862,23 @@ mod tests {
         assert_ne!(cards_hash(&one), cards_hash(&renamed));
     }
 
+    // The hash is stored in config.yaml and compared with the server's copy:
+    // a hashing library update must never change it. Reference values from
+    // `shasum -a 256`.
+    #[test]
+    fn hash_is_plain_sha256_of_the_card_lines() {
+        assert_eq!(
+            cards_hash(&SyncedCards::new()),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        let one: SyncedCards =
+            serde_json::from_str(r#"{"A000000000000000":{"iccid":"11","name":"first"}}"#).unwrap();
+        assert_eq!(
+            cards_hash(&one),
+            "ecf99c11150bc98a9523339fd381f9737037d6953985000fa2232449e49c0104"
+        );
+    }
+
     #[test]
     fn conflict_without_the_server_list_reports_its_count_as_unknown() {
         let without: ServerCopy = serde_json::from_str(r#"{"rev":6,"hash":"aa"}"#).unwrap();

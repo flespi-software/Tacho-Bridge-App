@@ -38,6 +38,7 @@ mod transport;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::LazyLock;
 
 use serialport::SerialPort;
 use tokio::sync::Mutex as AsyncMutex;
@@ -93,22 +94,20 @@ struct LinkedRack {
     requests: tokio::sync::mpsc::UnboundedSender<rack::RackRequest>,
 }
 
-lazy_static::lazy_static! {
-    /// Live racks keyed by rack id. An entry is added when a rack connects
-    /// (its `link up` goes to the server) and removed when it disconnects
-    /// (`link down`), so the map is exactly the set of racks the server may
-    /// address. The port rides along so `connect_pending_rack_cards` can spawn
-    /// card sessions outside the request path.
-    static ref RACKS: std::sync::Mutex<HashMap<String, LinkedRack>> =
-        std::sync::Mutex::new(HashMap::new());
+/// Live racks keyed by rack id. An entry is added when a rack connects
+/// (its `link up` goes to the server) and removed when it disconnects
+/// (`link down`), so the map is exactly the set of racks the server may
+/// address. The port rides along so `connect_pending_rack_cards` can spawn
+/// card sessions outside the request path.
+static RACKS: LazyLock<std::sync::Mutex<HashMap<String, LinkedRack>>> =
+    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
-    /// Serial device nodes this app currently holds open, keyed by rack id.
-    /// Discovery consults it so a device that already has a live session keeps
-    /// being addressed by the SAME descriptor, even when the OS later exposes
-    /// another alias for it (see `dedupe_by_rack_id`).
-    static ref RACK_ACTIVE_PORTS: std::sync::Mutex<HashMap<String, String>> =
-        std::sync::Mutex::new(HashMap::new());
-}
+/// Serial device nodes this app currently holds open, keyed by rack id.
+/// Discovery consults it so a device that already has a live session keeps
+/// being addressed by the SAME descriptor, even when the OS later exposes
+/// another alias for it (see `dedupe_by_rack_id`).
+static RACK_ACTIVE_PORTS: LazyLock<std::sync::Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Writes the whole rack-side state to the log at INFO: linked racks and
 /// their device nodes, the application link, every card session, UI row and
@@ -892,15 +891,13 @@ async fn open_rack_blocking(rack: &RackInfo) -> Option<Box<dyn SerialPort>> {
 /// misbehaving driver, a USB scan stuck on a hung device).
 const BLOCKING_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-lazy_static::lazy_static! {
-    /// Blocking monitor calls still running, by key (`scan`, `open:<node>`).
-    /// A call that timed out keeps its blocking-pool thread until the OS lets
-    /// it go — it cannot be cancelled — so a retry of the same call is not
-    /// started while it runs: a wedged driver would otherwise collect one
-    /// stuck thread per tick.
-    static ref BLOCKING_IN_FLIGHT: std::sync::Mutex<std::collections::HashSet<String>> =
-        std::sync::Mutex::new(std::collections::HashSet::new());
-}
+/// Blocking monitor calls still running, by key (`scan`, `open:<node>`).
+/// A call that timed out keeps its blocking-pool thread until the OS lets
+/// it go — it cannot be cancelled — so a retry of the same call is not
+/// started while it runs: a wedged driver would otherwise collect one
+/// stuck thread per tick.
+static BLOCKING_IN_FLIGHT: LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 
 /// Runs `call` on the blocking pool and waits for it at most
 /// `BLOCKING_CALL_TIMEOUT`. `None` when the call timed out, panicked, or the

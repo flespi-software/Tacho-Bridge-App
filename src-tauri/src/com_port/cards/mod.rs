@@ -31,6 +31,7 @@ mod watch;
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
+use std::sync::LazyLock;
 use std::sync::{Arc, OnceLock};
 
 use rumqttc::v5::AsyncClient;
@@ -72,37 +73,35 @@ struct RackCardTask {
     online: Arc<AtomicBool>,
 }
 
-lazy_static::lazy_static! {
-    /// Rack-backed per-card MQTT tasks, keyed by ICCID (the stable card
-    /// identifier — a physical card sits in exactly one slot of one rack).
-    /// Keying by the config-resolved card number would leak the session if the
-    /// config entry is deleted or edited while the card sits in the rack — the
-    /// reconcile lookup would then miss the running task. The (rack, slot) the
-    /// session was spawned for is kept so a card set naming the same slot
-    /// with a different ICCID (card swapped) evicts the stale session, and so
-    /// a set of another rack naming this card (card moved while the old
-    /// rack's set is delayed) replaces the session instead of being skipped.
-    static ref RACK_CARD_TASKS: std::sync::Mutex<HashMap<String, RackCardTask>> =
-        std::sync::Mutex::new(HashMap::new());
+/// Rack-backed per-card MQTT tasks, keyed by ICCID (the stable card
+/// identifier — a physical card sits in exactly one slot of one rack).
+/// Keying by the config-resolved card number would leak the session if the
+/// config entry is deleted or edited while the card sits in the rack — the
+/// reconcile lookup would then miss the running task. The (rack, slot) the
+/// session was spawned for is kept so a card set naming the same slot
+/// with a different ICCID (card swapped) evicts the stale session, and so
+/// a set of another rack naming this card (card moved while the old
+/// rack's set is delayed) replaces the session instead of being skipped.
+static RACK_CARD_TASKS: LazyLock<std::sync::Mutex<HashMap<String, RackCardTask>>> =
+    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
-    /// Cards currently exposed by each rack (RackState.cards), keyed by the
-    /// rack id.
-    pub(super) static ref RACK_CARDS_UI: std::sync::Mutex<HashMap<String, Vec<RackCard>>> =
-        std::sync::Mutex::new(HashMap::new());
+/// Cards currently exposed by each rack (RackState.cards), keyed by the
+/// rack id.
+pub(super) static RACK_CARDS_UI: LazyLock<std::sync::Mutex<HashMap<String, Vec<RackCard>>>> =
+    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
-    /// Card-set epoch of each rack: bumped by every server card set and every
-    /// teardown of the rack's sessions. Card sets run as separate tasks and
-    /// yield between their spawns (each waits for the PC/SC pool lock), so an
-    /// older set can resume after a newer one completed — e.g. the set that
-    /// still listed a card that has since been pulled. A spawn or a UI row
-    /// carries the epoch its set started under and is dropped once a newer
-    /// one exists. Lock order: a leaf — taken under `RACK_CARD_TASKS` (the
-    /// epoch check of `spawn_rack_card`) or under `RACK_CARDS_UI` (the
-    /// `still_current` check of `state::update_rack_card_ui`), and no other
-    /// lock is ever taken while it is held.
-    static ref RACK_CARD_EPOCH: std::sync::Mutex<HashMap<String, u64>> =
-        std::sync::Mutex::new(HashMap::new());
-}
+/// Card-set epoch of each rack: bumped by every server card set and every
+/// teardown of the rack's sessions. Card sets run as separate tasks and
+/// yield between their spawns (each waits for the PC/SC pool lock), so an
+/// older set can resume after a newer one completed — e.g. the set that
+/// still listed a card that has since been pulled. A spawn or a UI row
+/// carries the epoch its set started under and is dropped once a newer
+/// one exists. Lock order: a leaf — taken under `RACK_CARD_TASKS` (the
+/// epoch check of `spawn_rack_card`) or under `RACK_CARDS_UI` (the
+/// `still_current` check of `state::update_rack_card_ui`), and no other
+/// lock is ever taken while it is held.
+static RACK_CARD_EPOCH: LazyLock<std::sync::Mutex<HashMap<String, u64>>> =
+    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Starts a new card-set epoch of the rack and returns it.
 pub(super) fn bump_card_epoch(rack_id: &str) -> u64 {

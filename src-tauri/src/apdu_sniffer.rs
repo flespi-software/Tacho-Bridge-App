@@ -11,9 +11,8 @@
 // 0501 EF_Application_Identification), decodes and logs the parsed fields.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 use std::sync::Mutex;
-
-use lazy_static::lazy_static;
 
 use crate::config::CardConfig;
 
@@ -39,10 +38,9 @@ struct SniffState {
 /// More than any response of a tracked command: a pending one that grows past it is dropped.
 const PENDING_DATA_MAX: usize = 4096;
 
-lazy_static! {
-    /// Per-client_id sniffer state. client_id == card number.
-    static ref STATE: Mutex<HashMap<String, SniffState>> = Mutex::new(HashMap::new());
-}
+/// Per-client_id sniffer state. client_id == card number.
+static STATE: LazyLock<Mutex<HashMap<String, SniffState>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The state map; a poisoned lock is recovered, the map holds no invariant a panic could break.
 fn states() -> std::sync::MutexGuard<'static, HashMap<String, SniffState>> {

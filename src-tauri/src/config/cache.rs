@@ -6,10 +6,10 @@
 
 // ───── Std Lib ─────
 use std::collections::HashMap;
+use std::sync::LazyLock;
 use std::sync::Mutex;
 
 // ───── External Crates ─────
-use lazy_static::lazy_static;
 
 // ───── Local Modules ─────
 use super::types::{AppearanceConfig, CardConfig, ConfigurationFile, ServerConfig, SyncState};
@@ -27,10 +27,9 @@ pub struct CacheConfigData {
     pub sync: Option<SyncState>,
 }
 
-lazy_static! {
-    /// Global cache of the config (see `CacheConfigData`).
-    static ref CACHE: Mutex<CacheConfigData> = Mutex::new(CacheConfigData::default());
-}
+/// Global cache of the config (see `CacheConfigData`).
+static CACHE: LazyLock<Mutex<CacheConfigData>> =
+    LazyLock::new(|| Mutex::new(CacheConfigData::default()));
 
 /// Acquires the runtime cache lock, recovering from poisoning. The cache can
 /// never be left half-modified: reads don't mutate it and the only write

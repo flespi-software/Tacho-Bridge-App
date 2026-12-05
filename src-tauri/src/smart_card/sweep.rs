@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use log::{debug, error, info, trace, warn};
@@ -23,20 +24,19 @@ use super::protocol::{parse_atr_and_get_protocol, resolve_t_protocol, AtrProtoco
 use super::reader_io::reader_io_in_flight;
 use super::{lock_map, ProcessingCard, TASK_POOL};
 
-lazy_static::lazy_static! {
-    /// Serializes whole reader-sweep passes. Two callers run `process_reader_states`
-    /// against the same physical readers: the `sc_monitor` thread and the
-    /// `manual_sync_cards` command. Their per-card work is NOT protected by the
-    /// TASK_POOL lock alone — `reconcile_reader_event` releases the pool before
-    /// the `await` points that follow (get_iccid, switch_protocol), and the
-    /// successor entry is only pushed at the very end of `ensure_connection`. So
-    /// both sweeps can see "no entry", open Shared-mode PC/SC handles on the same
-    /// card, interleave SELECT/READ APDUs, and — when the config prescribes a
-    /// protocol switch — have the loser call `switch_protocol` (Disposition::ResetCard)
-    /// right after the winner registered its session, wiping the card's security
-    /// state in the middle of a live VU authentication.
-    static ref READER_SWEEP: tokio::sync::Mutex<()> = tokio::sync::Mutex::new(());
-}
+/// Serializes whole reader-sweep passes. Two callers run `process_reader_states`
+/// against the same physical readers: the `sc_monitor` thread and the
+/// `manual_sync_cards` command. Their per-card work is NOT protected by the
+/// TASK_POOL lock alone — `reconcile_reader_event` releases the pool before
+/// the `await` points that follow (get_iccid, switch_protocol), and the
+/// successor entry is only pushed at the very end of `ensure_connection`. So
+/// both sweeps can see "no entry", open Shared-mode PC/SC handles on the same
+/// card, interleave SELECT/READ APDUs, and — when the config prescribes a
+/// protocol switch — have the loser call `switch_protocol` (Disposition::ResetCard)
+/// right after the winner registered its session, wiping the card's security
+/// state in the middle of a live VU authentication.
+static READER_SWEEP: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 /// Readers whose card the last probe left unserved (not linked in the config,
 /// unreadable ICCID, no usable server host), with the ATR and PC/SC event

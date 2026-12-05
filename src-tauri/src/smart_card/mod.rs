@@ -27,9 +27,9 @@ mod sweep;
 use std::error::Error as StdError;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::time::Duration;
 
-use lazy_static::lazy_static;
 use log::{debug, error, warn};
 use pcsc::{Context, ReaderState, Scope, State as PcscState, PNP_NOTIFICATION};
 use rumqttc::v5::AsyncClient;
@@ -96,11 +96,9 @@ impl ProcessingCard {
     }
 }
 
-lazy_static! {
-    /// Global list of cards currently being processed (i.e., connected and active).
-    pub static ref TASK_POOL: Arc<Mutex<Vec<ProcessingCard>>> =
-        Arc::new(Mutex::new(Vec::new()));
-}
+/// Global list of cards currently being processed (i.e., connected and active).
+pub static TASK_POOL: LazyLock<Arc<Mutex<Vec<ProcessingCard>>>> =
+    LazyLock::new(|| Arc::new(Mutex::new(Vec::new())));
 
 /// Poison-tolerant lock for the plain bookkeeping maps of this module: a
 /// panic in one sweep must not turn every later sweep into a panic too.

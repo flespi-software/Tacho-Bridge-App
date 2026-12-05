@@ -63,7 +63,7 @@ pub(super) fn load_config(
 ) -> Result<ConfigurationFile, Box<dyn std::error::Error + Send + Sync>> {
     let mut config_contents = String::new();
     File::open(config_path)?.read_to_string(&mut config_contents)?;
-    let config: ConfigurationFile = serde_yaml::from_str(&config_contents)?;
+    let config: ConfigurationFile = serde_norway::from_str(&config_contents)?;
     Ok(config)
 }
 
@@ -74,7 +74,7 @@ pub(super) fn save_config(
     config_path: &Path,
     config: &ConfigurationFile,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let yaml = serde_yaml::to_string(config)?;
+    let yaml = serde_norway::to_string(config)?;
 
     let parent = config_path
         .parent()

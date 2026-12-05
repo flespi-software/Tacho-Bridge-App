@@ -8,9 +8,9 @@
 
 use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::LazyLock;
 use std::time::Duration;
 
-use lazy_static::lazy_static;
 use log::{debug, error, info, trace, warn};
 use pcsc::{Context, ReaderState, Scope, State as PcscState, PNP_NOTIFICATION};
 use tauri::async_runtime::block_on;
@@ -28,13 +28,11 @@ const MONITOR_POLL_TIMEOUT_SECS: u64 = 30;
 const MONITOR_RETRY_MIN: Duration = Duration::from_secs(5);
 const MONITOR_RETRY_MAX: Duration = Duration::from_secs(60);
 
-lazy_static! {
-    /// The PCSC context currently used by the reader monitor. Stored so that
-    /// `request_rescan` can wake a blocked `get_status_change` from another
-    /// thread via `Context::cancel()` (pcsc Context is Clone + Send + Sync).
-    static ref MONITOR_CTX: std::sync::Mutex<Option<Context>> =
-        std::sync::Mutex::new(None);
-}
+/// The PCSC context currently used by the reader monitor. Stored so that
+/// `request_rescan` can wake a blocked `get_status_change` from another
+/// thread via `Context::cancel()` (pcsc Context is Clone + Send + Sync).
+static MONITOR_CTX: LazyLock<std::sync::Mutex<Option<Context>>> =
+    LazyLock::new(|| std::sync::Mutex::new(None));
 
 /// Set when someone asked the monitor for a full rescan (see `request_rescan`).
 static RESCAN_REQUESTED: AtomicBool = AtomicBool::new(false);

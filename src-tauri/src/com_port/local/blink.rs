@@ -2,6 +2,7 @@
 //! indicator of its slot while it runs; the engine writes it anew afterwards.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 use std::time::Duration;
 use tauri::async_runtime;
 use tauri::Emitter;
@@ -26,12 +27,10 @@ const CONTINUOUS_BLINK_MAX: Duration = Duration::from_secs(10 * 60);
 const CONTINUOUS_BLINK_HALVES: u32 =
     (CONTINUOUS_BLINK_MAX.as_millis() / BLINK_HALF.as_millis()) as u32;
 
-lazy_static::lazy_static! {
-    /// Slot blinks by rack id and slot: an entry stays after its blink ended
-    /// until the engine has written the indicator of the slot again.
-    pub(super) static ref BLINKS: std::sync::Mutex<HashMap<(String, u16), BlinkControl>> =
-        std::sync::Mutex::new(HashMap::new());
-}
+/// Slot blinks by rack id and slot: an entry stays after its blink ended
+/// until the engine has written the indicator of the slot again.
+pub(super) static BLINKS: LazyLock<std::sync::Mutex<HashMap<(String, u16), BlinkControl>>> =
+    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Control of one blink: `cancel` ends it, `done` carries the reason it
 /// ended (`None` while it runs).
