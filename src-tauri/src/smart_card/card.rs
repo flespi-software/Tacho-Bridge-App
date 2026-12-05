@@ -161,6 +161,8 @@ pub struct ManagedCard {
     pub iccid: OnceCell<String>,
     /// The `TASK_POOL` entry this card serves (see `bind_session`).
     session_id: Option<u64>,
+    /// That entry's retirement flag (`ProcessingCard::retired`).
+    retired: Arc<AtomicBool>,
 }
 
 impl ManagedCard {
@@ -229,14 +231,16 @@ impl ManagedCard {
             protocol,
             iccid: OnceCell::new(),
             session_id: None,
+            retired: Arc::new(AtomicBool::new(false)),
         })
     }
 
     /// Ties the card to the pool entry of its session: a swap detected later
     /// ends exactly that entry, never a successor registered in between under
     /// the same card number and reader.
-    pub fn bind_session(&mut self, session_id: u64) {
+    pub fn bind_session(&mut self, session_id: u64, retired: Arc<AtomicBool>) {
         self.session_id = Some(session_id);
+        self.retired = retired;
     }
 
     fn create_card(reader_name: &CStr, protocol: Protocols) -> DynResult<Card> {
@@ -616,6 +620,19 @@ impl ManagedCard {
     /// and asks the monitor to rescan, which registers whatever is inserted.
     async fn handle_removed_card(&self, client_id: &str) {
         let reader = self.reader_name.to_string_lossy().into_owned();
+        if self.retired.load(Ordering::SeqCst) {
+            // The session is already out of the pool and only flushing its
+            // last requests: whatever card is in the reader now belongs to
+            // its successor. Reopening it would end with this session's
+            // handle closed with ResetCard — a reset of the successor's card,
+            // possibly in the middle of its authentication.
+            self.inner.leave_on_drop.store(true, Ordering::SeqCst);
+            info!(
+                "{} Card removed from reader {}; the session is retired, not reopening",
+                client_id, reader
+            );
+            return;
+        }
         // LeaveCard: the removed card has nothing to reset, and a reset here
         // would flag the fresh handle.
         let current = match self.recreate(Disposition::LeaveCard).await {
@@ -673,6 +690,12 @@ impl ManagedCard {
             "{} Card in reader {} changed (ICCID {:?} → {:?}): ending the session and rescanning",
             client_id, reader, expected, current
         );
+        // The handle may point at another card now, which this session never
+        // drove (only its ICCID was read): closing the handle must not reset
+        // that card — its own session may be authenticating on it by then.
+        // This session's card has no state of ours left to clear: it was
+        // removed, or reset just before the check (`ensure_same_card`).
+        self.inner.leave_on_drop.store(true, Ordering::SeqCst);
         // Detached: callers run under a timeout that would cancel a cleanup
         // half-way and leave the stale entry behind, and this very task is
         // among those being shut down.

@@ -190,8 +190,8 @@ pub async fn ensure_connection(
     // ProcessingCard::session_id): the failure path of the task must only
     // ever drop ITS OWN entry, never a successor under the same client_id.
     let session_id = crate::smart_card::next_session_id();
-    managed_card.bind_session(session_id);
     let retired = Arc::new(AtomicBool::new(false));
+    managed_card.bind_session(session_id, Arc::clone(&retired));
 
     let session = CardSession::new(
         client_id.clone(),
