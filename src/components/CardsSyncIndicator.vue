@@ -43,8 +43,7 @@
         <q-separator />
         <q-card-section v-if="waiting" class="q-pt-md q-pb-md">
           <div class="text-body2 text-grey-7">
-            Reading the card list from the server <b class="sync-host">{{ host }}</b
-            >…
+            Reading the card list from the server <b class="sync-host">{{ host }}</b>…
           </div>
           <q-linear-progress indeterminate color="primary" rounded class="q-mt-md" />
         </q-card-section>
@@ -270,6 +269,18 @@ watch(
   { immediate: true },
 )
 
+// The menu and the dialog live inside the indicator button: when the button
+// goes (the link dropped, the status went idle) they go with it, and Quasar
+// keeps their models as they were — so the remounted button would pop the
+// dialog up again on its own, with the list of a sync long past.
+watch(view, (current) => {
+  if (current) return
+  menuOpen.value = false
+  stopReveal()
+  endWaiting(false)
+  listOpen.value = false
+})
+
 // A refused connection gets no answer: its own message takes over.
 watch(
   () => appLink?.refused.value,
@@ -322,7 +333,6 @@ onBeforeUnmount(() => {
     font-size: 12px;
     opacity: 0.7;
   }
-
 }
 
 .sync-list {
