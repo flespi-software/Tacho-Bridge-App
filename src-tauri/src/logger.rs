@@ -235,44 +235,76 @@ impl RotatingLogWriter {
         let current = self.dir.join("log.txt");
         let archived = self.dir.join("log.1.txt");
 
-        // the displaced generation is detached under a unique temp name and zipped in
-        // a background thread: deflating 50 MB inline would stall every logging thread
-        // on the fern mutex for the whole compression
-        let mut detach_failed = false;
-        if archived.exists() {
-            let temp = detach_temp_path(&self.dir);
-            match std::fs::rename(&archived, &temp) {
-                Ok(()) => {
-                    let dir = self.dir.clone();
-                    let keep = self.keep;
-                    // `Builder::spawn` reports a failure instead of panicking:
-                    // this runs under the logger lock, and the panic hook logs.
-                    let spawned = std::thread::Builder::new()
-                        .spawn(move || archive_detached_generations(&dir, &[temp], keep));
-                    if let Err(e) = spawned {
-                        // the generation stays detached for the next start's sweep
-                        eprintln!("Failed to start log archiving: {}", e);
-                    }
-                }
-                Err(e) => {
-                    // Keep the displaced generation. Deleting it here would destroy up
-                    // to 50 MB of history over a transient failure (e.g. an antivirus
-                    // or the log collector briefly holding the file on Windows).
-                    eprintln!("Failed to detach {:?} for archiving: {}", archived, e);
-                    detach_failed = true;
-                }
-            }
-        }
+        // Displaced generations are detached under unique temp names and
+        // zipped in a background thread: deflating 50 MB inline would stall
+        // every logging thread on the fern mutex for the whole compression.
+        let mut to_archive: Vec<PathBuf> = Vec::new();
 
         // Only rotate onto log.1.txt once it is free. `rename` overwrites the
         // destination silently on POSIX, so rotating after a failed detach
         // would destroy the very generation the detach just refused to give
-        // up. Leaving log.txt oversized instead makes the reopen below set
-        // failed_rotate_at, which retries the whole sequence a minute later.
-        if detach_failed {
-            eprintln!("Skipping rotation: {:?} is still in place", archived);
-        } else if let Err(e) = std::fs::rename(&current, &archived) {
-            eprintln!("Failed to rotate log file: {}", e);
+        // up (an antivirus or a log viewer briefly holding it on Windows).
+        let mut generation_free = true;
+        if archived.exists() {
+            let temp = detach_temp_path(&self.dir);
+            match std::fs::rename(&archived, &temp) {
+                Ok(()) => to_archive.push(temp),
+                Err(e) => {
+                    eprintln!("Failed to detach {:?} for archiving: {}", archived, e);
+                    generation_free = false;
+                }
+            }
+        }
+
+        let rotated = if generation_free {
+            match std::fs::rename(&current, &archived) {
+                Ok(()) => true,
+                Err(e) => {
+                    eprintln!("Failed to rotate log file: {}", e);
+                    false
+                }
+            }
+        } else {
+            // log.1.txt stays held: the current generation goes straight to
+            // the archive instead. Waiting for log.1.txt would let log.txt
+            // grow for as long as whoever holds it keeps it open — days, for
+            // a log viewer left running.
+            let temp = detach_temp_path(&self.dir);
+            match std::fs::rename(&current, &temp) {
+                Ok(()) => {
+                    to_archive.push(temp);
+                    true
+                }
+                Err(e) => {
+                    eprintln!("Failed to detach {:?} for archiving: {}", current, e);
+                    false
+                }
+            }
+        };
+
+        // log.txt itself cannot be renamed: another process holds it without
+        // delete sharing. A renamed file is cheap and keeps every byte, so it
+        // is retried a while; past twice the limit the file is copied aside
+        // and emptied through a handle of our own instead, which the holder's
+        // sharing allows (we append to it all along). Done under the logger
+        // lock: no line of ours can land between the copy and the truncation.
+        if !rotated && self.written >= self.limit.saturating_mul(2) {
+            if let Some(temp) = copy_aside_and_truncate(&current, &self.dir) {
+                to_archive.push(temp);
+            }
+        }
+
+        if !to_archive.is_empty() {
+            let dir = self.dir.clone();
+            let keep = self.keep;
+            // `Builder::spawn` reports a failure instead of panicking:
+            // this runs under the logger lock, and the panic hook logs.
+            let spawned = std::thread::Builder::new()
+                .spawn(move || archive_detached_generations(&dir, &to_archive, keep));
+            if let Err(e) = spawned {
+                // the generations stay detached for the next start's sweep
+                eprintln!("Failed to start log archiving: {}", e);
+            }
         }
 
         match OpenOptions::new().create(true).append(true).open(&current) {
@@ -286,6 +318,33 @@ impl RotatingLogWriter {
                 eprintln!("Failed to reopen log file after rotation: {}", e);
                 self.failed_rotate_at = Some(Instant::now());
             }
+        }
+    }
+}
+
+/// Copies `current` to a detached temp file and empties `current` in place;
+/// the temp file on success. On any failure nothing is lost: the copy is
+/// removed and `current` is left as it was.
+fn copy_aside_and_truncate(current: &Path, dir: &Path) -> Option<PathBuf> {
+    let temp = detach_temp_path(dir);
+    if let Err(e) = std::fs::copy(current, &temp) {
+        eprintln!("Failed to copy {:?} aside for archiving: {}", current, e);
+        let _ = std::fs::remove_file(&temp);
+        return None;
+    }
+    match OpenOptions::new()
+        .write(true)
+        .open(current)
+        .and_then(|file| file.set_len(0))
+    {
+        Ok(()) => Some(temp),
+        Err(e) => {
+            eprintln!(
+                "Failed to truncate {:?} after copying it aside: {}",
+                current, e
+            );
+            let _ = std::fs::remove_file(&temp);
+            None
         }
     }
 }
@@ -900,6 +959,22 @@ mod tests {
         let detached = detach_oversized_generation(&dir, 10);
         assert!(detached.is_empty());
         assert!(dir.join("log.1.txt").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_aside_keeps_the_content_and_empties_the_log() {
+        let dir = scratch_dir("copy-aside");
+        let current = dir.join("log.txt");
+        std::fs::write(&current, b"held by another process\n").unwrap();
+
+        let temp = copy_aside_and_truncate(&current, &dir).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&temp).unwrap(),
+            "held by another process\n"
+        );
+        assert_eq!(std::fs::metadata(&current).unwrap().len(), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
