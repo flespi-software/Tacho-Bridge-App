@@ -221,7 +221,7 @@ import {
   type SortKey,
   type StatusFilter,
 } from './cardBoard'
-import { notifySuccess, TOAST_SHORT } from 'src/composables/notify'
+import { notifySuccess, TOAST_SHORT } from '@/composables/notify'
 
 const props = defineProps<{
   readers: Reader[]

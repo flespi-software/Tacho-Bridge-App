@@ -144,7 +144,7 @@
 
 <script setup lang="ts">
 import { computed, inject, onUnmounted, ref, watch } from 'vue'
-import { APP_LINK } from 'src/composables/useTauriListeners'
+import { APP_LINK } from '@/composables/useTauriListeners'
 import CardRow from './CardRow.vue'
 import SlotBlinkDialog from './SlotBlinkDialog.vue'
 import type { SmartCard } from './models'

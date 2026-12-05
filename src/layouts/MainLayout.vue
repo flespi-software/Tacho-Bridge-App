@@ -65,7 +65,7 @@ import {
   useTauriListeners,
   APP_LINK,
   LAYOUT_LISTENERS_READY,
-} from 'src/composables/useTauriListeners'
+} from '@/composables/useTauriListeners'
 import {
   TBA_IDENT_REGEXP,
   isCardsSyncConflict,
@@ -75,15 +75,15 @@ import {
   type CardsSyncConflict,
   type CardsSyncStatus,
   type GlobalConfigServerPayload,
-} from 'src/components/models'
+} from '@/components/models'
 import { invoke } from '@tauri-apps/api/core'
 import 'animate.css'
-import ServerConfigDialog from 'src/components/ServerConfigDialog.vue'
-import CredentialsPromptDialog from 'src/components/CredentialsPromptDialog.vue'
-import CardsSyncDialog from 'src/components/CardsSyncDialog.vue'
-import CardsSyncIndicator from 'src/components/CardsSyncIndicator.vue'
-import ShutdownDialog from 'src/components/ShutdownDialog.vue'
-import { isShutdownState, type ShutdownState } from 'src/components/shutdownProgress'
+import ServerConfigDialog from '@/components/ServerConfigDialog.vue'
+import CredentialsPromptDialog from '@/components/CredentialsPromptDialog.vue'
+import CardsSyncDialog from '@/components/CardsSyncDialog.vue'
+import CardsSyncIndicator from '@/components/CardsSyncIndicator.vue'
+import ShutdownDialog from '@/components/ShutdownDialog.vue'
+import { isShutdownState, type ShutdownState } from '@/components/shutdownProgress'
 import { version as appVersion } from '../../package.json'
 
 defineOptions({

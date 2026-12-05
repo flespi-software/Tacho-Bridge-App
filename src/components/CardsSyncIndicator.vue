@@ -79,7 +79,7 @@
 
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { APP_LINK } from 'src/composables/useTauriListeners'
+import { APP_LINK } from '@/composables/useTauriListeners'
 import type { CardsSyncChange, CardsSyncStatus } from './models'
 
 defineOptions({ name: 'CardsSyncIndicator' })

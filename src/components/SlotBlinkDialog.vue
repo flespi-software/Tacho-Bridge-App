@@ -90,7 +90,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { useTauriListeners } from 'src/composables/useTauriListeners'
+import { useTauriListeners } from '@/composables/useTauriListeners'
 
 const props = defineProps<{ rackId: string; rackName: string; slotNumber: number | null }>()
 const emit = defineEmits<{ (e: 'close'): void }>()

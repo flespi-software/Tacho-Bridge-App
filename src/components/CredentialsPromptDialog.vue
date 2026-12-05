@@ -85,7 +85,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { notifyError, notifySuccess, TOAST_SHORT } from 'src/composables/notify'
+import { notifyError, notifySuccess, TOAST_SHORT } from '@/composables/notify'
 
 defineProps<{
   modelValue: boolean

@@ -296,13 +296,13 @@
 import { useQuasar } from 'quasar'
 import { ref, computed, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { notifyError, notifyWarn, notifySuccess, TOAST_SHORT } from 'src/composables/notify'
+import { notifyError, notifyWarn, notifySuccess, TOAST_SHORT } from '@/composables/notify'
 import {
   TBA_IDENT_REGEXP,
   parseThemeMode,
   type GlobalConfigServerPayload,
   type ThemeMode,
-} from 'src/components/models'
+} from '@/components/models'
 
 const props = defineProps<{
   modelValue: boolean

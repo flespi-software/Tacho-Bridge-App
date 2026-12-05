@@ -64,8 +64,6 @@ export default [
 
       globals: {
         ...globals.browser,
-        ...globals.node, // SSR, Electron, config files
-        process: 'readonly', // process.env.*
         ga: 'readonly', // Google Analytics
         cordova: 'readonly',
         Capacitor: 'readonly',
@@ -80,6 +78,31 @@ export default [
 
       // allow debugger during development only
       'no-debugger': process.env.NODE_ENV === 'production' ? 'error' : 'off',
+    },
+  },
+
+  // Node runs only the config files; the app itself runs in the webview.
+  {
+    files: ['*.config.{js,ts,mjs,cjs}', '.github/**/*.{js,mjs}'],
+    languageOptions: {
+      globals: { ...globals.node },
+    },
+  },
+
+  // `process` does not exist in the webview, and neither ESLint (no-undef is
+  // off for TypeScript) nor vue-tsc (@types/node declares it) would notice:
+  // Quasar CLI 3 dropped the `process.env.*` replacement, so such a reference
+  // throws at runtime and leaves a blank window.
+  {
+    files: ['src/**/*.{ts,vue}'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "MemberExpression[object.name='process']",
+          message: 'process.* does not exist in the webview: use import.meta.env.QUASAR_* instead.',
+        },
+      ],
     },
   },
 

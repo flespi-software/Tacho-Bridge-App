@@ -15,8 +15,8 @@ import { applyReaderEvent, isCardsSyncPayload, unlinkCard } from './readerEvents
 import { shallowRef, reactive, onMounted, inject } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { emit } from '@tauri-apps/api/event'
-import { useTauriListeners, LAYOUT_LISTENERS_READY } from 'src/composables/useTauriListeners'
-import { notifyError, TOAST_LONG } from 'src/composables/notify'
+import { useTauriListeners, LAYOUT_LISTENERS_READY } from '@/composables/useTauriListeners'
+import { notifyError, TOAST_LONG } from '@/composables/notify'
 
 // reactive state for the readers and cards
 const state = reactive<{ readers: Reader[]; cards: Record<string, SmartCard> }>({
@@ -115,9 +115,12 @@ onMounted(async () => {
   // Register listeners BEFORE notifying the backend that we're loaded.
   // Otherwise the initial sync burst can race the channel registration and
   // arrive into the void, leaving the UI stuck on stale empty state.
-  await on('global-cards-sync', handleCardsSync)
-  await on('global-card-config-updated', handleCardConfigUpdated)
-  await on('rack-state', handleRackState)
+  // In parallel: each registration is an IPC round trip.
+  await Promise.all([
+    on('global-cards-sync', handleCardsSync),
+    on('global-card-config-updated', handleCardConfigUpdated),
+    on('rack-state', handleRackState),
+  ])
 
   // The layout's listeners too (notifications, server config).
   await layoutListenersReady

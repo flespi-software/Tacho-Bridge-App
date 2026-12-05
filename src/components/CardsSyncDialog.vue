@@ -68,8 +68,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { notifyError, notifySuccess, TOAST_SHORT } from 'src/composables/notify'
-import type { CardsSyncConflict } from 'src/components/models'
+import { notifyError, notifySuccess, TOAST_SHORT } from '@/composables/notify'
+import type { CardsSyncConflict } from '@/components/models'
 
 const props = defineProps<{
   // The open conflict; null when there is none.

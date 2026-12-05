@@ -680,7 +680,7 @@ export function nextViewSlot(current: keyof ViewPrefs, windowWidth: number): key
 
 /** Reads stored prefs, falling back per field on anything unexpected. */
 export function parseViewPrefs(raw: string | null): ViewPrefs {
-  let parsed: unknown = null
+  let parsed: unknown
   try {
     parsed = raw ? JSON.parse(raw) : null
   } catch {
