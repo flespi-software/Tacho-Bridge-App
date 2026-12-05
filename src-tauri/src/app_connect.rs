@@ -163,7 +163,7 @@ pub async fn app_connection() {
         log::info!("{} [CONN] phase=eventloop status=started", log_header);
 
         loop {
-            match eventloop.poll().await {
+            match crate::mqtt::poll_bounded(&mut eventloop).await {
                 Ok(notification) => {
                     if !is_current_app_session(session_id) {
                         // Replaced: the successor owns the broker session, the

@@ -435,7 +435,7 @@ impl CardSession {
         );
 
         loop {
-            let flow = match eventloop.poll().await {
+            let flow = match crate::mqtt::poll_bounded(&mut eventloop).await {
                 Ok(event) => {
                     self.on_link_up();
                     log::trace!("{} Notification: {:?}", self.log_header, event);

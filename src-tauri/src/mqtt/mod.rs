@@ -25,7 +25,8 @@ pub use activity::{seconds_since_card_activity, touch_card_activity};
 pub(crate) use card_session::card_io;
 pub use card_session::ensure_connection;
 pub(crate) use client::{
-    build_mqtt_client, is_closed_by_server, is_refusal, log_connection_failure, report_app_refused,
+    build_mqtt_client, is_closed_by_server, is_refusal, log_connection_failure, poll_bounded,
+    report_app_refused,
 };
 pub(crate) use credentials::{
     auth_state, known_credentials, resolved_credentials, set_session_credentials,

@@ -243,7 +243,7 @@ pub(super) async fn rack_card_mqtt_loop(
     };
 
     loop {
-        match eventloop.poll().await {
+        match crate::mqtt::poll_bounded(&mut eventloop).await {
             Ok(notification) => {
                 if !card.is_online {
                     card.is_online = true;

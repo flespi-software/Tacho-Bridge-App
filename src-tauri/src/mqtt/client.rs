@@ -158,6 +158,39 @@ const MQTT_TLS_PORT: u16 = 8883;
 /// Capacity of the event loop's internal request channel.
 const MQTT_CHANNEL_CAPACITY: usize = 10;
 
+/// Longest a `poll()` may stay parked before the link is declared dead. A
+/// healthy event loop returns at least once per keep-alive (its PINGREQ), and
+/// a connect attempt is bounded by rumqttc's own connection timeout — so twice
+/// the keep-alive is never reached on a working link.
+const POLL_STALL_LIMIT: Duration = Duration::from_secs(2 * MQTT_KEEP_ALIVE_SECS);
+
+/// `eventloop.poll()` with a stall limit. rumqttc writes and flushes outgoing
+/// packets without a timeout, and its keep-alive timer is another branch of the
+/// same `select!`: when the socket's send buffer fills on a half-open link (a
+/// log upload's megabyte chunk, say), `poll()` stays parked until the OS gives
+/// up on the TCP retransmissions — about 15 minutes on Linux — while the link
+/// still looks online. Past the limit the network is dropped the way rumqttc
+/// drops it on any error (`clean()`: unacked packets kept for the next
+/// session), so the next `poll()` reconnects; a half-written packet goes with
+/// the dropped socket.
+pub(crate) async fn poll_bounded(
+    eventloop: &mut rumqttc::v5::EventLoop,
+) -> Result<rumqttc::v5::Event, ConnectionError> {
+    match tokio::time::timeout(POLL_STALL_LIMIT, eventloop.poll()).await {
+        Ok(result) => result,
+        Err(_) => {
+            eventloop.clean();
+            Err(ConnectionError::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!(
+                    "event loop stalled for {}s (socket write not completing)",
+                    POLL_STALL_LIMIT.as_secs()
+                ),
+            )))
+        }
+    }
+}
+
 /// Builds an MQTT client and its event loop with the settings every connection
 /// in the app shares: broker credentials from config and the common keep-alive.
 ///
