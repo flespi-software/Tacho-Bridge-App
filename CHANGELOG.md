@@ -284,3 +284,19 @@ All notable changes to this project will be documented in this file.
 🆕 Features / Improvements
 
 - Updated Tauri, its plugins, Vue, Quasar and other libraries to their latest compatible versions.
+
+### [0.8.3-beta.11] - 2026-12-05
+
+🛠 Fixes
+
+- Fixed the "server does not know this application" message appearing during a broker restart: it now needs several refused attempts in a row.
+- Fixed the server connection not coming back after saving the settings if the window reloaded at that moment.
+- Fixed an ended card session resetting a newly inserted card in the same reader.
+
+🆕 Features / Improvements
+
+- Continuous slot blinking now stops after 10 minutes and when the window reloads.
+- Reduced log noise while the smart card service is not running: the state is logged once.
+- The app now checks for updates every hour even with automatic installation turned off.
+- Updated the Rust libraries: zip 9, SHA-2 0.11, the maintained YAML library, and standard lazy statics instead of external crates.
+- Updated the frontend build tools to Quasar CLI 3, Vue Router 5, Vitest 5, ESLint 10 and vue-tsc 3; the main window loads without separate page chunks or an unused font.
