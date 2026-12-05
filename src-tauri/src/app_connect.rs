@@ -303,8 +303,7 @@ pub async fn app_connection() {
                     let mut reconnect_delay_secs = backoff.failed();
                     // Closed with no CONNACK on an attempt that never got
                     // online: the server turned the CONNECT down.
-                    let dropped =
-                        transition == "OFFLINE" && crate::mqtt::is_closed_by_server(&e);
+                    let dropped = transition == "OFFLINE" && crate::mqtt::is_closed_by_server(&e);
                     if dropped {
                         crate::mqtt::report_app_refused(&log_header, "closed_without_connack");
                     }

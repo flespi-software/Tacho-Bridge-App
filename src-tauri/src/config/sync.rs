@@ -311,10 +311,9 @@ mod tests {
     #[test]
     fn merge_reports_removed_and_relinked_numbers() {
         let mut config = sample_config();
-        config.cards.insert(
-            "0000000000000001".to_string(),
-            config.cards[NUMBER].clone(),
-        );
+        config
+            .cards
+            .insert("0000000000000001".to_string(), config.cards[NUMBER].clone());
         let mut cards = SyncedCards::new();
         cards.insert(NUMBER.to_string(), synced("AABB"));
         cards.insert("0000000000000002".to_string(), synced("CCDD"));
@@ -365,7 +364,10 @@ mod tests {
         config.cards.get_mut(NUMBER).unwrap().t_protocol = Some("T1".to_string());
         follow_own_change(&mut config, &base);
         let first = synced_hash(&config);
-        assert_eq!(config.sync.as_ref().unwrap().own_hash.as_deref(), Some(first.as_str()));
+        assert_eq!(
+            config.sync.as_ref().unwrap().own_hash.as_deref(),
+            Some(first.as_str())
+        );
         assert_eq!(config.sync.as_ref().unwrap().hash, base);
 
         // a second one on top of the first

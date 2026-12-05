@@ -830,7 +830,10 @@ mod tests {
             ..base(5, "a")
         };
         // the user's edit, or the application's own change, on top of it
-        assert_eq!(decide("b", false, Some(&partial), 5, "s"), Decision::Conflict);
+        assert_eq!(
+            decide("b", false, Some(&partial), 5, "s"),
+            Decision::Conflict
+        );
         let own = SyncState {
             own_hash: Some("b".to_string()),
             ..partial.clone()
