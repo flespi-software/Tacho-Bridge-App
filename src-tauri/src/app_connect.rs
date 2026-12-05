@@ -67,6 +67,13 @@ pub async fn is_app_connection_registered() -> bool {
 /// Longest wait before the next attempt after the server refused the connection.
 const REFUSED_RETRY_MAX_SECS: u64 = 10;
 
+/// Closes without a CONNACK in a row before they are reported as a refusal.
+/// One alone is not: a broker restarting, or a balancer in front of it,
+/// accepts and resets connections the same way for a while. A real refusal
+/// repeats on every attempt, so waiting for a few only delays its message by
+/// a couple of retries.
+const REFUSED_CLOSES_TO_REPORT: u32 = 3;
+
 /// (Re)establishes the application-level MQTT connection with the current
 /// settings, replacing the running one.
 #[tauri::command]
@@ -160,6 +167,8 @@ pub async fn app_connection() {
     let event_loop = async move {
         let mut is_online = false;
         let mut backoff = Backoff::new();
+        // Consecutive closes without a CONNACK (see `REFUSED_CLOSES_TO_REPORT`).
+        let mut closed_in_a_row: u32 = 0;
 
         log::info!("{} [CONN] phase=eventloop status=started", log_header);
 
@@ -187,6 +196,7 @@ pub async fn app_connection() {
                     }
                     if !is_online {
                         is_online = true;
+                        closed_in_a_row = 0;
                         // Successful poll: the backoff resets once the link holds.
                         backoff.connected();
                         log::info!(
@@ -305,7 +315,12 @@ pub async fn app_connection() {
                     // Closed with no CONNACK on an attempt that never got
                     // online: the server turned the CONNECT down.
                     let dropped = transition == "OFFLINE" && crate::mqtt::is_closed_by_server(&e);
-                    if dropped {
+                    closed_in_a_row = if dropped {
+                        closed_in_a_row.saturating_add(1)
+                    } else {
+                        0
+                    };
+                    if closed_in_a_row >= REFUSED_CLOSES_TO_REPORT {
                         crate::mqtt::report_app_refused(&log_header, "closed_without_connack");
                     }
                     if dropped || crate::mqtt::is_refusal(&e) {
