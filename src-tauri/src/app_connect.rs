@@ -121,6 +121,7 @@ pub async fn app_connection() {
     // so a manual reconnect acts immediately instead of being silently skipped.
     if let Some(index) = task_pool.iter().position(|card| card.reader_name.is_none()) {
         let old = task_pool.remove(index);
+        old.retire();
         log::info!(
             "[CONN] phase=app_connection status=replacing_existing old_client_id={} client_id={}",
             old.client_id,
@@ -352,6 +353,7 @@ pub async fn app_connection() {
         atr: None,
         mqtt_client: mqtt_client_cloned,
         task_handle: handle,
+        retired: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
 
     log::info!(

@@ -692,6 +692,9 @@ impl ManagedCard {
                             }
                         });
                 *pool = keep;
+                for card in &stale {
+                    card.retire();
+                }
                 stale
             };
             if !stale.is_empty() {

@@ -472,6 +472,7 @@ pub async fn reconcile_reader_event(reader_name: &str, atr: &str) -> CardProcess
                 .collect();
             for index in stale.into_iter().rev() {
                 let removed = pool.remove(index);
+                removed.retire();
                 warn!(
                     "Evicting ProcessingCard for reader {} — card swapped (old ATR {}, new ATR {})",
                     removed.reader_name.as_deref().unwrap_or("unknown"),
@@ -495,6 +496,7 @@ pub async fn reconcile_reader_event(reader_name: &str, atr: &str) -> CardProcess
         });
         if let Some(index) = to_remove {
             let removed = pool.remove(index);
+            removed.retire();
             warn!(
                 "Removed stale ProcessingCard for reader {} with old ATR {}",
                 removed.reader_name.as_deref().unwrap_or("unknown"),
@@ -534,6 +536,9 @@ pub(super) async fn evict_vanished_readers(present: &[String]) {
                 .is_some_and(|name| !present.contains(name))
         });
         *pool = keep;
+        for card in &stale {
+            card.retire();
+        }
         stale
     };
     // Every vanished reader gets exactly one UNKNOWN row update: the ones

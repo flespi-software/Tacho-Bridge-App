@@ -86,10 +86,16 @@ async fn card_io_by<T>(
     }
 }
 
-/// True when the pool no longer holds this session's entry. A busy pool lock
-/// answers `false` (the caller then behaves as a live session): waiting for
-/// it could deadlock against a holder awaiting this very task.
-fn session_retired(session_id: u64) -> bool {
+/// True when the pool no longer holds this session's entry. Whoever removes
+/// an entry marks it retired under the pool lock (`ProcessingCard::retire`),
+/// so the flag answers even while that lock is busy; the pool itself is
+/// consulted as well when it is free, as a backstop. A busy lock with the
+/// flag unset answers `false` (the caller then behaves as a live session):
+/// waiting for it could deadlock against a holder awaiting this very task.
+fn session_retired(session_id: u64, retired: &AtomicBool) -> bool {
+    if retired.load(Ordering::SeqCst) {
+        return true;
+    }
     match TASK_POOL.try_lock() {
         Ok(pool) => !pool.iter().any(|card| card.session_id == session_id),
         Err(_) => false,
@@ -185,10 +191,12 @@ pub async fn ensure_connection(
     // ever drop ITS OWN entry, never a successor under the same client_id.
     let session_id = crate::smart_card::next_session_id();
     managed_card.bind_session(session_id);
+    let retired = Arc::new(AtomicBool::new(false));
 
     let session = CardSession::new(
         client_id.clone(),
         session_id,
+        Arc::clone(&retired),
         reader_name.to_owned(),
         atr.clone(),
         managed_card,
@@ -203,6 +211,7 @@ pub async fn ensure_connection(
         atr: Some(atr),
         mqtt_client,
         task_handle: handle,
+        retired,
     });
     log_task_pool(&task_pool);
 }
@@ -244,6 +253,7 @@ fn take_over_pool_entry(
         return false;
     }
     let old = task_pool.remove(index);
+    old.retire();
     crate::apdu_sniffer::forget(&old.client_id);
     log::warn!(
         "[CONN] phase=ensure_connection status=replacing_stale reader={} client_id={} reason={}",
@@ -345,6 +355,8 @@ impl ReplyCache {
 struct CardSession {
     client_id: String,
     session_id: u64,
+    /// The pool entry's retirement flag (see `ProcessingCard::retired`).
+    retired: Arc<AtomicBool>,
     reader_name: CString,
     /// Resolved when the task starts (see `resolve_iccid`).
     iccid: String,
@@ -395,6 +407,7 @@ impl CardSession {
     fn new(
         client_id: String,
         session_id: u64,
+        retired: Arc<AtomicBool>,
         reader_name: CString,
         atr: String,
         managed_card: ManagedCard,
@@ -404,6 +417,7 @@ impl CardSession {
             log_header: format!("{} |", client_id),
             client_id,
             session_id,
+            retired,
             reader_name,
             iccid: String::new(),
             atr,
@@ -450,7 +464,7 @@ impl CardSession {
     }
 
     fn retired(&self) -> bool {
-        session_retired(self.session_id)
+        session_retired(self.session_id, &self.retired)
     }
 
     /// Tells the frontend the state of the card row.
@@ -520,7 +534,7 @@ impl CardSession {
             .iter()
             .position(|card| card.session_id == self.session_id)
         {
-            pool.remove(index);
+            pool.remove(index).retire();
             log::info!(
                 "{} [CONN] phase=init status=pool_entry_dropped reason=iccid_resolve_failed",
                 self.log_header
@@ -596,11 +610,12 @@ impl CardSession {
             }
             Some(reason) => {
                 let session_id = self.session_id;
+                let retired = Arc::clone(&self.retired);
                 let retry_secs = self.status_answers.refused(
                     &self.mqtt_client,
                     &self.connection,
                     Some(self.requery.clone()),
-                    move || !session_retired(session_id),
+                    move || !session_retired(session_id, &retired),
                     &self.log_header,
                 );
                 log::warn!(

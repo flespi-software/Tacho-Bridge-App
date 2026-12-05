@@ -25,7 +25,7 @@ mod reader_io;
 mod sweep;
 
 use std::error::Error as StdError;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -81,6 +81,19 @@ pub struct ProcessingCard {
     pub atr: Option<String>,         // ATR of the inserted card (hex-encoded).
     pub mqtt_client: AsyncClient,    // MQTT client instance.
     pub task_handle: JoinHandle<()>, // Async task handle managing communication for this card.
+    /// Set once the entry has left the pool (see `retire`). The session task
+    /// holds a clone: it learns it was retired without taking the pool lock,
+    /// which is often held right then by the very sweep or takeover that
+    /// retired it.
+    pub retired: Arc<AtomicBool>,
+}
+
+impl ProcessingCard {
+    /// Marks the entry as taken out of the pool. Called by whoever removes it,
+    /// still under the pool lock, and again by `mqtt::shutdown_connections`.
+    pub fn retire(&self) {
+        self.retired.store(true, Ordering::SeqCst);
+    }
 }
 
 lazy_static! {

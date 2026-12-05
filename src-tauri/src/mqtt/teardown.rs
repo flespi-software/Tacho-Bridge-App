@@ -41,6 +41,10 @@ pub async fn shutdown_connections(cards: Vec<ProcessingCard>, reason: &str) {
     // served_by_reader again.
     let had_reader_backed = reason != SHUTDOWN_REASON_STALE_ENTRY_REPLACED
         && cards.iter().any(|card| card.reader_name.is_some());
+    // Out of the pool, whichever way it left (normally marked already).
+    for card in &cards {
+        card.retire();
+    }
 
     // Phase 1: queue DISCONNECTs; a task whose request queue is unreachable
     // (already dead or clogged) has nothing to flush and is aborted right away.
@@ -172,6 +176,7 @@ pub async fn remove_connections(client_ids: Vec<String>) {
                 .position(|card| card.client_id == client_id)
             {
                 let card = task_pool.remove(index);
+                card.retire();
 
                 // Drop any APDU sniffer state we accumulated for this client so the
                 // global HashMap does not grow without bound across reconnects.
@@ -205,7 +210,7 @@ pub async fn remove_connections_all() {
     // Drain the pool under the lock, then close the connections outside of it.
     let cards: Vec<ProcessingCard> = {
         let mut task_pool = TASK_POOL.lock().await;
-        task_pool.drain(..).collect()
+        task_pool.drain(..).inspect(|card| card.retire()).collect()
     };
 
     // Clear all APDU sniffer state in one shot.
