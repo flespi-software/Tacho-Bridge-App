@@ -300,3 +300,9 @@ All notable changes to this project will be documented in this file.
 - The app now checks for updates every hour even with automatic installation turned off.
 - Updated the Rust libraries: zip 9, SHA-2 0.11, the maintained YAML library, and standard lazy statics instead of external crates.
 - Updated the frontend build tools to Quasar CLI 3, Vue Router 5, Vitest 5, ESLint 10 and vue-tsc 3; the main window loads without separate page chunks or an unused font.
+
+### [0.8.3-rc.1] - 2026-12-06
+
+🆕 Features / Improvements
+
+- Version 0.8.3 release candidate.
