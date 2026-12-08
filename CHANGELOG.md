@@ -326,3 +326,11 @@ All notable changes to this project will be documented in this file.
 - The app checks for updates every hour even with automatic installation turned off.
 - Less log noise while the smart card service is not running: the state is logged once.
 - Updated Tauri, Vue, Quasar, the frontend build tools and the Rust libraries to their latest compatible versions; the main window loads without separate page chunks or an unused font.
+
+### [0.8.4-beta.1] - 2026-12-08
+
+🛠 Fixes
+
+- Fixed a USB card showing a successful authentication for a session that never reached the card or did not finish cleanly.
+- Fixed linking a card that is already linked to another physical card: the link is now refused with the reason instead of being reported as done.
+- Fixed a card being reset when its protocol switch gets stuck in the reader.
