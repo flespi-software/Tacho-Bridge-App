@@ -25,16 +25,20 @@ if (!version) throw new Error('usage: update-changelog.mjs <new-version>');
 
 const git = (cmd) => execSync(`git ${cmd}`, { encoding: 'utf8' }).trim();
 
-// Everything the user pushed since the previous bot bump. On the very first
-// run there is no previous bump — fall back to the head commit alone.
-// `--first-parent`: the previous bump of THIS branch, not a newer one of a
-// branch merged into it, which would cut the range short.
-const prevBump = git(`log --first-parent --grep "^ci: version " -1 --format=%H || true`);
+// Everything the user pushed since the previous bot bump or hand-made release
+// commit ("Release vX.Y.Z", which is built without a bump and has its own
+// section). On the very first run there is neither — fall back to the head
+// commit alone. `--first-parent`: the previous one of THIS branch, not a newer
+// one of a branch merged into it, which would cut the range short.
+const BOUNDARIES = ['ci: version ', 'Release v'];
+const isBoundary = (s) => BOUNDARIES.some((prefix) => s.startsWith(prefix));
+const grepArgs = BOUNDARIES.map((prefix) => `--grep "^${prefix}"`).join(' ');
+const prevBump = git(`log --first-parent ${grepArgs} -1 --format=%H || true`);
 const range = prevBump ? `${prevBump}..HEAD` : '-1';
 const subjects = git(`log ${range} --no-merges --format=%s`)
   .split('\n')
   .map((s) => s.trim())
-  .filter((s) => s.length > 0 && !s.startsWith('ci: version'))
+  .filter((s) => s.length > 0 && !isBoundary(s))
   .reverse(); // git log is newest-first; the changelog reads chronologically
 
 const ensureDot = (s) => (/[.!?]$/.test(s) ? s : `${s}.`);

@@ -7,6 +7,7 @@
 //! - the connection: online flag, reconnect backoff, the status question and
 //!   the connection counter a scheduled retry checks against;
 //! - the card: whether it holds session state (`auth_process`), whether the
+//!   latest APDU of the session got a reply (`last_exchange_ok`), whether the
 //!   UI was told it is busy (`busy_announced`), and the generation of its
 //!   physical state, bumped on every reset;
 //! - the idempotency cache of the last reply (`ReplyCache`).
@@ -380,6 +381,10 @@ struct CardSession {
     /// sets it; only an explicit session boundary (`finish`, or the reset at
     /// session start) clears it.
     auth_process: bool,
+    /// `None` until an APDU of the session ran, then whether the latest one
+    /// got the card's reply (the server's retry of a failed one may succeed).
+    /// Recorded as the card's last authentication when the session ends.
+    last_exchange_ok: Option<bool>,
     /// Whether the frontend has already been told this session is active.
     /// Purely cosmetic, and cleared by the keep-alive self-heal, which must NOT
     /// make the card look clean to the reset gate (`auth_process`).
@@ -429,6 +434,7 @@ impl CardSession {
             connection: Arc::new(AtomicU64::new(0)),
             requery: Arc::new(AtomicBool::new(false)),
             auth_process: false,
+            last_exchange_ok: None,
             busy_announced: false,
             last_request_at: Instant::now(),
             card_generation: 0,
@@ -847,14 +853,6 @@ impl CardSession {
         }
         log::info!("{} Authentication process is finished", self.log_header);
 
-        // Persist the successful auth timestamp (detached: the config write
-        // must not park the bridge on disk I/O between `finish` and our
-        // reply). Only for a session that reached the card: a bare finish
-        // authenticated nothing.
-        if self.auth_process {
-            crate::config::record_auth_result_detached(&self.client_id, true);
-        }
-
         // One budget for the reset and the card check, as at session start:
         // the loop does not poll meanwhile, and two full timeouts in a row
         // outlast the keep-alive.
@@ -873,6 +871,10 @@ impl CardSession {
         // The reset may have landed on a swapped card (see the session-start
         // check): a mismatch ends the session.
         let verified = reset.is_some() && self.verify_card(deadline).await;
+
+        // A success needs the closing reset and card check done, as the rack
+        // path judges a session by its closing exchange.
+        self.record_auth_result(verified);
 
         // Session closed cleanly and the card was just reset: it holds no
         // session state, and the UI indicator is cleared by the emit above. A
@@ -931,6 +933,10 @@ impl CardSession {
         let deadline = tokio::time::Instant::now() + CARD_IO_TIMEOUT;
         let mut card_reset = false;
 
+        // A previous session that ran APDUs but never got its `finish` was
+        // aborted mid-flow.
+        self.record_auth_result(false);
+
         // A card left mid-authentication does not answer a new session
         // correctly until it is reset.
         if self.auth_process {
@@ -939,9 +945,6 @@ impl CardSession {
                 "{} Empty payload received while auth in progress. Reconnecting card.",
                 self.log_header
             );
-            // Persist the failed auth timestamp (aborted mid-flow; detached,
-            // same reason as in `finish_session`).
-            crate::config::record_auth_result_detached(&self.client_id, false);
             let reset = card_io_by(
                 deadline,
                 self.managed_card.reconnect(),
@@ -991,6 +994,21 @@ impl CardSession {
             self.emit(Some(true), Some(false));
         }
         (self.atr.clone(), false)
+    }
+
+    /// Persists the result of a session that ran APDUs, once: a success when
+    /// its latest exchange got a reply and `closed_ok`. A session that never
+    /// reached the card (a bare finish, a failed start) authenticated nothing.
+    /// Detached: the config write must not park the bridge on disk I/O
+    /// between `finish` and our reply.
+    fn record_auth_result(&mut self, closed_ok: bool) {
+        if let Some(exchange_ok) = self.last_exchange_ok.take() {
+            crate::config::record_auth_result_detached(
+                &self.client_id,
+                exchange_ok && closed_ok,
+                &self.log_header,
+            );
+        }
     }
 
     /// Whether the card in the reader is still this session's card.
@@ -1048,6 +1066,7 @@ impl CardSession {
                 if !undelivered {
                     self.auth_process = true;
                 }
+                self.last_exchange_ok = Some(false);
                 return (SW_TECHNICAL_PROBLEM.to_string(), true);
             }
         };
@@ -1065,6 +1084,7 @@ impl CardSession {
         }
         // The card now holds session state.
         self.auth_process = true;
+        self.last_exchange_ok = Some(true);
         (rapdu, false)
     }
 }

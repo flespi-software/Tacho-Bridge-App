@@ -377,7 +377,15 @@ fn record_auth_result(card_number: &str, success: bool, ts: u64) {
 /// Windows, network home directory) would push the server past its command
 /// timeout. The timestamp is UI-only state, so nothing downstream needs it to
 /// have landed before the reply goes out.
-pub fn record_auth_result_detached(card_number: &str, success: bool) {
+///
+/// Logs `status=auth_finished` under `log_header`, the same line for the
+/// reader and the rack path.
+pub fn record_auth_result_detached(card_number: &str, success: bool, log_header: &str) {
+    log::info!(
+        "{} [MQTT] status=auth_finished success={}",
+        log_header,
+        success
+    );
     let card_number = card_number.to_string();
     // when the authentication ended, not when the blocking pool gets to it
     let ts = chrono::Utc::now().timestamp() as u64;
