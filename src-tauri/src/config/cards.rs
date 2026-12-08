@@ -61,6 +61,19 @@ fn update_card_config(
             )
             .into());
         }
+        // The other half of the rule: an entry already linked to a physical
+        // card is not relinked by a save. A form made against a stale list
+        // (a server sync linked the entry meanwhile) is refused, not dropped
+        // with a link reported that never happened. An empty ICCID is a rename.
+        if let Some(existing) = config.cards.get(card_number) {
+            if !existing.iccid.is_empty() && !existing.iccid.eq_ignore_ascii_case(&content.iccid) {
+                return Err(format!(
+                    "card {} is already linked to ICCID {}; unlink it before assigning ICCID {}",
+                    card_number, existing.iccid, content.iccid
+                )
+                .into());
+            }
+        }
     }
 
     let mut changed = false;
@@ -524,6 +537,47 @@ mod tests {
             .cloned()
             .expect("first card");
         update_card_config(&path, "ABCDEF0123456789", own).expect("self-update must be allowed");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_card_config_refuses_to_relink_a_linked_card() {
+        let dir = unique_tmp_dir("relink");
+        let path = dir.join("config.yaml");
+        let cfg = sample_config();
+        save_config(&path, &cfg).expect("save");
+        let linked = cfg
+            .cards
+            .get("ABCDEF0123456789")
+            .cloned()
+            .expect("linked card");
+        assert!(!linked.iccid.is_empty());
+
+        // A link made against a stale list: the entry got its ICCID meanwhile.
+        let mut relink = linked.clone();
+        relink.iccid = "99AABBCCDDEEFF00".to_string();
+        let err = update_card_config(&path, "ABCDEF0123456789", relink)
+            .expect_err("a different ICCID for a linked card must be refused");
+        assert!(
+            err.to_string().contains("already linked"),
+            "unexpected error: {err}"
+        );
+        let loaded = load_config(&path).expect("load");
+        assert_eq!(loaded.cards["ABCDEF0123456789"].iccid, linked.iccid);
+
+        // A rename sends the card's own ICCID, or none at all: both allowed.
+        let mut rename = linked.clone();
+        rename.name = Some("Renamed".to_string());
+        update_card_config(&path, "ABCDEF0123456789", rename).expect("rename with own ICCID");
+        let mut rename = linked;
+        rename.iccid = String::new();
+        rename.name = Some("Renamed again".to_string());
+        update_card_config(&path, "ABCDEF0123456789", rename).expect("rename without ICCID");
+        let loaded = load_config(&path).expect("load");
+        let card = &loaded.cards["ABCDEF0123456789"];
+        assert_eq!(card.name.as_deref(), Some("Renamed again"));
+        assert!(!card.iccid.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }
