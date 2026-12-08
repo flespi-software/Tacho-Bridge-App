@@ -393,12 +393,19 @@ async fn register_card(
         .await
         .unwrap_or(fallback)
     };
-    card_io(
+    let Some(()) = card_io(
         managed_card.switch_protocol(requested_protocol),
         &header,
         "switch_protocol",
     )
-    .await?;
+    .await
+    else {
+        // Stuck in PC/SC like the timed-out ICCID read above: close the handle
+        // with LeaveCard once the switch returns, not with the reset of a
+        // plain drop.
+        managed_card.release();
+        return None;
+    };
     // A failed switch keeps the old protocol; report the actual stored value.
     let protocol = managed_card.protocol;
     ensure_connection(
