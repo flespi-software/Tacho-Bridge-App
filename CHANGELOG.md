@@ -306,3 +306,23 @@ All notable changes to this project will be documented in this file.
 🆕 Features / Improvements
 
 - Version 0.8.3 release candidate.
+
+### [0.8.3] - 2026-12-08
+
+🛠 Fixes
+
+- Card racks: the COM port is released before the application exits, so the next instance or an installed update can open it at once; a dead rack slot is no longer retried endlessly - removal checks and indicator writes are retried with a growing pause.
+- Card readers and sessions: a frozen reader no longer stops card detection in the other readers; a session of a removed or moved card is no longer kept alive, which left stale rows in the window and could knock a new session off the server; an ended session no longer resets a card newly inserted into the same reader.
+- Server connection: a stalled log upload no longer hangs the connection for minutes - a silent link is reset after two minutes; the connection comes back after saving the settings even if the window reloads at that moment.
+- UI: the Online counter no longer drops while cards are being authenticated - an authenticating card is counted as online.
+- Windows: the log no longer grows without limit while another program keeps it open.
+
+🆕 Features / Improvements
+
+- Card list synchronization: a new copy of the application connecting with the same ident gets its cards from the server; when both lists were changed, the application asks which one to keep, and cards are never lost or replaced without asking. A header indicator shows the synchronization progress and the synchronized cards.
+- Server connection status: the header shows the connection to the server itself, and the window reports a missing server address or an ident the server has no device for; such a refusal is retried every 10 seconds and is reported only after several refused attempts in a row.
+- Headless mode: started with --headless, the application runs the card bridge without a window, a tray icon or a logged-in user.
+- Continuous slot blinking stops after 10 minutes and when the window reloads.
+- The app checks for updates every hour even with automatic installation turned off.
+- Less log noise while the smart card service is not running: the state is logged once.
+- Updated Tauri, Vue, Quasar, the frontend build tools and the Rust libraries to their latest compatible versions; the main window loads without separate page chunks or an unused font.
