@@ -334,3 +334,9 @@ All notable changes to this project will be documented in this file.
 - Fixed a USB card showing a successful authentication for a session that never reached the card or did not finish cleanly.
 - Fixed linking a card that is already linked to another physical card: the link is now refused with the reason instead of being reported as done.
 - Fixed a card being reset when its protocol switch gets stuck in the reader.
+
+### [0.8.4-beta.2] - 2026-12-09
+
+🛠 Fixes
+
+- Fixed a lowercase ICCID leaving its card unserved, rack link reports lost after a superseded card set, a lost 'not served' mark and a rack restart on a whitespace-only server change; one bounded publish and one poison-tolerant lock helper instead of their copies.
