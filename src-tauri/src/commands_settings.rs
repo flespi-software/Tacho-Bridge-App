@@ -28,8 +28,8 @@ use rumqttc::v5::mqttbytes::QoS;
 use rumqttc::v5::AsyncClient;
 use serde_json::Value;
 
-/// Bound of one reply / report publish (same as the other command replies,
-/// see `debug_log::REPLY_TIMEOUT`). `publish().await` parks while the
+/// Bound of one reply / report publish of every server command (settings,
+/// debug log, logs upload, cards sync). `publish().await` parks while the
 /// client's bounded request channel is full, and a connection stuck offline
 /// never drains it: unbounded, the task would hang for the whole outage — for
 /// `reply_then_reconnect` that also means the reconnect it exists for never
@@ -49,9 +49,9 @@ const RECONNECT_QUIET_WAIT_MAX: Duration = Duration::from_secs(90);
 pub(crate) async fn publish_bounded(
     client: &AsyncClient,
     topic: &str,
-    payload: String,
+    payload: impl Into<Vec<u8>>,
 ) -> Result<(), String> {
-    let publish = client.publish(topic, QoS::AtLeastOnce, false, payload);
+    let publish = client.publish(topic, QoS::AtLeastOnce, false, payload.into());
     match tokio::time::timeout(PUBLISH_TIMEOUT, publish).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(e)) => Err(format!("{:?}", e)),

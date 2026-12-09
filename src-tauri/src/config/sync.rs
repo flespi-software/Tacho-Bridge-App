@@ -217,7 +217,8 @@ fn merge_synced_cards(
         match config.cards.get_mut(&number) {
             Some(existing) => {
                 // A session of this number serves the card it was linked to.
-                if !existing.iccid.is_empty() && existing.iccid != synced.iccid {
+                if !existing.iccid.is_empty() && !existing.iccid.eq_ignore_ascii_case(&synced.iccid)
+                {
                     relinked.push(number.clone());
                 }
                 existing.iccid = synced.iccid;

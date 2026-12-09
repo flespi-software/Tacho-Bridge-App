@@ -22,7 +22,8 @@ use super::card::ManagedCard;
 use super::monitor::request_rescan;
 use super::protocol::{parse_atr_and_get_protocol, resolve_t_protocol, AtrProtocol};
 use super::reader_io::reader_io_in_flight;
-use super::{lock_map, ProcessingCard, TASK_POOL};
+use crate::lock;
+use super::{ProcessingCard, TASK_POOL};
 
 /// Serializes whole reader-sweep passes. Two callers run `process_reader_states`
 /// against the same physical readers: the `sc_monitor` thread and the
@@ -58,7 +59,7 @@ fn probed_unserved(memo: Option<&(String, u32)>, atr: &str, event_count: u32) ->
 
 /// Drops every unserved-probe memo, so the next sweep probes those cards again.
 pub(super) fn forget_unserved_probes() {
-    lock_map(&UNSERVED_PROBES).clear();
+    lock(&UNSERVED_PROBES).clear();
 }
 
 /// Probes of a card that failed outright (the reader refused the connect, the
@@ -79,7 +80,7 @@ const FAILED_PROBE_RETRY_BASE: Duration = Duration::from_secs(2);
 /// Counts a failed probe of the card and returns the pause before the rescan
 /// that retries it, `None` once the retries are used up.
 fn next_failed_probe_retry(reader: &str, atr: &str, event_count: u32) -> Option<Duration> {
-    let mut failed = lock_map(&FAILED_PROBES);
+    let mut failed = lock(&FAILED_PROBES);
     let attempts = match failed.get(reader) {
         Some((probed_atr, probed_count, attempts))
             if probed_atr == atr && *probed_count == event_count =>
@@ -111,7 +112,7 @@ async fn note_probe_outcome(
     });
     let stuck = !served && reader_io_in_flight(reader_name);
     {
-        let mut memo = lock_map(&UNSERVED_PROBES);
+        let mut memo = lock(&UNSERVED_PROBES);
         if served || stuck {
             memo.remove(reader);
         } else {
@@ -123,7 +124,7 @@ async fn note_probe_outcome(
         return;
     }
     if !failed {
-        lock_map(&FAILED_PROBES).remove(reader);
+        lock(&FAILED_PROBES).remove(reader);
         return;
     }
     if let Some(pause) = next_failed_probe_retry(reader, atr, event_count) {
@@ -152,14 +153,14 @@ const IDLE_RESCAN_POLL: Duration = Duration::from_secs(1);
 /// unserved although the reader recovered. One watcher per reader.
 fn rescan_when_reader_idle(reader_name: &CStr) {
     let reader = reader_name.to_owned();
-    if !lock_map(&IDLE_RESCAN_PENDING).insert(reader.clone()) {
+    if !lock(&IDLE_RESCAN_PENDING).insert(reader.clone()) {
         return;
     }
     tauri::async_runtime::spawn(async move {
         while reader_io_in_flight(&reader) {
             tokio::time::sleep(IDLE_RESCAN_POLL).await;
         }
-        lock_map(&IDLE_RESCAN_PENDING).remove(&reader);
+        lock(&IDLE_RESCAN_PENDING).remove(&reader);
         info!(
             "Reader {:?}: the stuck card operation returned, rescanning",
             reader
@@ -179,7 +180,7 @@ static REPORTED_READERS: std::sync::Mutex<BTreeSet<String>> =
 /// Tracks whether the reader keeps a row in the UI after `card_state` was
 /// emitted for it (see `REPORTED_READERS`).
 fn note_reported_reader(reader: &str, card_state: &str) {
-    let mut reported = lock_map(&REPORTED_READERS);
+    let mut reported = lock(&REPORTED_READERS);
     if crate::global_app_handle::is_reader_gone_state(card_state) {
         reported.remove(reader);
     } else {
@@ -246,7 +247,7 @@ pub(super) async fn process_reader_states(reader_states: &mut [ReaderState]) {
             CardProcessingResult::Create => {
                 let event_count = rs.event_count();
                 let unchanged = probed_unserved(
-                    lock_map(&UNSERVED_PROBES).get(reader_name_string),
+                    lock(&UNSERVED_PROBES).get(reader_name_string),
                     &atr,
                     event_count,
                 );
@@ -286,8 +287,8 @@ pub(super) async fn process_reader_states(reader_states: &mut [ReaderState]) {
             }
             CardProcessingResult::Delete => {
                 debug!("CARD DELETED {}", card_state_string);
-                lock_map(&UNSERVED_PROBES).remove(reader_name_string);
-                lock_map(&FAILED_PROBES).remove(reader_name_string);
+                lock(&UNSERVED_PROBES).remove(reader_name_string);
+                lock(&FAILED_PROBES).remove(reader_name_string);
                 None
             }
             CardProcessingResult::Ignore => None,
@@ -551,7 +552,7 @@ pub(super) async fn evict_vanished_readers(present: &[String]) {
     // Every vanished reader gets exactly one UNKNOWN row update: the ones
     // with a session, and the ones the UI merely shows.
     let mut vanished: BTreeSet<String> = {
-        let mut reported = lock_map(&REPORTED_READERS);
+        let mut reported = lock(&REPORTED_READERS);
         let gone: BTreeSet<String> = reported
             .iter()
             .filter(|name| !present.contains(name))
@@ -573,7 +574,7 @@ pub(super) async fn evict_vanished_readers(present: &[String]) {
             "Reader {} is gone: removing it from the reader list",
             reader
         );
-        lock_map(&UNSERVED_PROBES).remove(&reader);
+        lock(&UNSERVED_PROBES).remove(&reader);
         card_emit_event(
             "global-cards-sync",
             String::new(),
@@ -613,7 +614,7 @@ mod tests {
             next_failed_probe_retry(reader, "3B00", 8),
             Some(Duration::from_secs(2))
         );
-        lock_map(&FAILED_PROBES).remove(reader);
+        lock(&FAILED_PROBES).remove(reader);
     }
 
     #[test]
@@ -631,8 +632,8 @@ mod tests {
     fn reported_readers_follow_the_ui_row_rule() {
         let reader = "Test Reader reported 00";
         note_reported_reader(reader, "State(EMPTY | CHANGED)");
-        assert!(lock_map(&REPORTED_READERS).contains(reader));
+        assert!(lock(&REPORTED_READERS).contains(reader));
         note_reported_reader(reader, &format!("{:?}", PcscState::UNKNOWN));
-        assert!(!lock_map(&REPORTED_READERS).contains(reader));
+        assert!(!lock(&REPORTED_READERS).contains(reader));
     }
 }

@@ -33,9 +33,7 @@ struct Progress {
 
 #[tauri::command]
 pub fn get_shutdown_state() -> Option<ShutdownState> {
-    STATE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    crate::lock(&STATE)
         .as_ref()
         .map(|progress| {
             let mut state = progress.state.clone();
@@ -53,9 +51,7 @@ fn emit_state() {
 }
 
 pub fn set_phase(phase: Phase) {
-    if let Some(progress) = STATE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    if let Some(progress) = crate::lock(&STATE)
         .as_mut()
     {
         progress.state.phase = phase;
@@ -65,9 +61,7 @@ pub fn set_phase(phase: Phase) {
 
 /// True from the start of `prepare` until the exit or `reset_after_failed_update`.
 pub fn in_progress() -> bool {
-    STATE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    crate::lock(&STATE)
         .is_some()
 }
 
@@ -114,9 +108,7 @@ pub async fn prepare() {
         return;
     }
     let estimate = crate::com_port::shutdown_estimate();
-    *STATE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Progress {
+    *crate::lock(&STATE) = Some(Progress {
         started: Instant::now(),
         state: ShutdownState {
             phase: Phase::Indicators,
@@ -145,9 +137,7 @@ pub async fn reset_after_failed_update() -> bool {
         return false;
     }
     PREPARED.store(false, Ordering::SeqCst);
-    *STATE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    *crate::lock(&STATE) = None;
     emit_state();
     true
 }

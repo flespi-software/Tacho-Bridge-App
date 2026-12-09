@@ -23,7 +23,6 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rumqttc::v5::mqttbytes::v5::Publish;
-use rumqttc::v5::mqttbytes::QoS;
 use rumqttc::v5::AsyncClient;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -53,9 +52,7 @@ static WINDOW: Mutex<Window> = Mutex::new(Window {
 static PERSIST_LOCK: Mutex<()> = Mutex::new(());
 
 fn window() -> std::sync::MutexGuard<'static, Window> {
-    WINDOW
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    crate::lock(&WINDOW)
 }
 
 fn now_unix() -> u64 {
@@ -270,29 +267,21 @@ fn switched(until: Option<u64>, generation: u64, source: &str) {
 /// Persists the window in effect at the time of the write (not the one at
 /// the time of the switch), so racing persists cannot resurrect an old one.
 fn persist() {
-    let _guard = PERSIST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = crate::lock(&PERSIST_LOCK);
     let until = window().until;
     if let Err(e) = crate::config::set_debug_log_until(until) {
         log::error!("[DEBUG] status=persist_failed err={}", e);
     }
 }
 
-/// Bound of one command reply publish.
-const REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-
 fn reply(client: &AsyncClient, log_header: &str, topic: String, value: Value) {
     let client = client.clone();
     let log_header = log_header.to_string();
     async_runtime::spawn(async move {
-        // Bounded: a full request channel of a connection stuck offline would
-        // otherwise park this task for as long as the outage lasts.
-        let publish = client.publish(&topic, QoS::AtLeastOnce, false, value.to_string());
-        let err = match tokio::time::timeout(REPLY_TIMEOUT, publish).await {
-            Ok(Ok(())) => return,
-            Ok(Err(e)) => format!("{:?}", e),
-            Err(_) => "timeout".to_string(),
+        let Err(err) =
+            crate::commands_settings::publish_bounded(&client, &topic, value.to_string()).await
+        else {
+            return;
         };
         log::error!(
             "{} [DEBUG] status=reply_failed topic={} err={}",

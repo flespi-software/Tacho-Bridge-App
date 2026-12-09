@@ -74,7 +74,8 @@ pub fn find_card_number_by_iccid(iccid: &str) -> Option<String> {
     let mut matches: Vec<&String> = cache
         .cards
         .iter()
-        .filter(|(_, card)| card.iccid == iccid)
+        // card readers and the rack report uppercase hex, a hand edit or a server copy may not
+        .filter(|(_, card)| card.iccid.eq_ignore_ascii_case(iccid))
         .map(|(number, _)| number)
         .collect();
     if matches.is_empty() {

@@ -94,8 +94,8 @@ pub(super) enum SpawnOrigin {
     /// A fresh server card set: the server just read the card's ICCID in that
     /// slot — ground truth, so it may relocate a live session to another
     /// rack/slot. `rebind` tells whether a card already served must re-publish
-    /// its rack link report — true only for the card set that follows a
-    /// `link up` (see `rack::take_rebind`).
+    /// its rack link report — true for the card sets that follow a `link up`
+    /// until one is applied in full (see `rack::rebind_mark`).
     ///
     /// Every origin carries the card-set epoch of the rack it was decided
     /// under (see `RACK_CARD_EPOCH`).

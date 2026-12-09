@@ -44,9 +44,7 @@ static STATE: LazyLock<Mutex<HashMap<String, SniffState>>> =
 
 /// The state map; a poisoned lock is recovered, the map holds no invariant a panic could break.
 fn states() -> std::sync::MutexGuard<'static, HashMap<String, SniffState>> {
-    STATE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    crate::lock(&STATE)
 }
 
 /// Drop the per-client sniffer state. Call when a card/connection is being
@@ -662,9 +660,7 @@ mod tests {
     static STATE_TESTS: Mutex<()> = Mutex::new(());
 
     fn state_test() -> std::sync::MutexGuard<'static, ()> {
-        STATE_TESTS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::lock(&STATE_TESTS)
     }
 
     fn blank_card() -> CardConfig {

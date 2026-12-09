@@ -20,6 +20,7 @@
 
 use rumqttc::v5::mqttbytes::QoS;
 use rumqttc::v5::AsyncClient;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use tauri::async_runtime;
@@ -122,23 +123,35 @@ pub(super) fn app_link_is(generation: u64) -> bool {
 /// card. Doing it for EVERY card set is what buried a 100-card rack under
 /// hundreds of indicator repaints a minute, starving the discovery and the tracker
 /// exchanges queued behind them on the same port.
-static RACK_REBIND: std::sync::Mutex<Option<std::collections::HashSet<String>>> =
-    std::sync::Mutex::new(None);
+/// The value is the sequence number of the mark: a set clears only the mark it saw.
+static RACK_REBIND: std::sync::Mutex<Option<HashMap<String, u64>>> = std::sync::Mutex::new(None);
+static REBIND_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Marks the rack as re-discovered: its next card set re-publishes the link
-/// reports of the sessions it lists.
+/// Marks the rack as re-discovered: its card sets re-publish the link reports
+/// of the sessions they list until one of them is applied in full.
 fn mark_rebind(rack_id: &str) {
+    let seq = REBIND_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     lock(&RACK_REBIND)
-        .get_or_insert_with(std::collections::HashSet::new)
-        .insert(rack_id.to_string());
+        .get_or_insert_with(HashMap::new)
+        .insert(rack_id.to_string(), seq);
 }
 
-/// Takes the re-discovery mark of a rack, clearing it: the card set being
-/// handled is the one that follows its `link up`.
-pub(super) fn take_rebind(rack_id: &str) -> bool {
+/// The re-discovery mark of a rack, if any, left in place: a set superseded
+/// half way must not take it from the newer set that replaces it.
+pub(super) fn rebind_mark(rack_id: &str) -> Option<u64> {
     lock(&RACK_REBIND)
-        .as_mut()
-        .is_some_and(|marked| marked.remove(rack_id))
+        .as_ref()
+        .and_then(|marked| marked.get(rack_id).copied())
+}
+
+/// Clears the re-discovery mark a fully applied set saw; a newer `link up`
+/// mark stays for the set that follows it.
+pub(super) fn clear_rebind(rack_id: &str, mark: u64) {
+    if let Some(marked) = lock(&RACK_REBIND).as_mut() {
+        if marked.get(rack_id) == Some(&mark) {
+            marked.remove(rack_id);
+        }
+    }
 }
 
 /// The application connection lost its server: rack publishes stop until the
@@ -874,6 +887,23 @@ mod tests {
 
     fn json(text: &str) -> serde_json::Value {
         serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn rebind_mark_survives_a_superseded_set_and_a_newer_link_up() {
+        let rack = "TEST_REBIND_RACK";
+        assert_eq!(rebind_mark(rack), None);
+        mark_rebind(rack);
+        let first = rebind_mark(rack).expect("marked");
+        // a set superseded half way never clears: the newer set still sees the mark
+        assert_eq!(rebind_mark(rack), Some(first));
+        // a `link up` while a set was applied: that set clears only its own mark
+        mark_rebind(rack);
+        clear_rebind(rack, first);
+        let second = rebind_mark(rack).expect("newer mark kept");
+        assert_ne!(second, first);
+        clear_rebind(rack, second);
+        assert_eq!(rebind_mark(rack), None);
     }
 
     #[test]

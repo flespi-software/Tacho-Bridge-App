@@ -22,7 +22,7 @@
 
 // ───── Std Lib ─────
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 
 // ───── External Crates ─────
 use rumqttc::v5::AsyncClient;
@@ -109,11 +109,7 @@ static ASKING: AtomicBool = AtomicBool::new(false);
 /// older answer must not record its revision over a newer one taken meanwhile.
 static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn lock<T>(mutex: &'static Mutex<T>) -> MutexGuard<'static, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
+use crate::lock;
 
 /// Hash of a card list: SHA-256 over one `number TAB iccid TAB name TAB
 /// t_protocol LF` line per card, in card number order. Opaque to the server,

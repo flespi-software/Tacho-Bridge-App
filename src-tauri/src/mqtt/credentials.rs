@@ -10,9 +10,7 @@ static SESSION_CREDENTIALS: std::sync::Mutex<Option<(String, String)>> =
     std::sync::Mutex::new(None);
 
 fn session_credentials() -> std::sync::MutexGuard<'static, Option<(String, String)>> {
-    SESSION_CREDENTIALS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    crate::lock(&SESSION_CREDENTIALS)
 }
 
 /// Removes and returns the in-memory credentials.

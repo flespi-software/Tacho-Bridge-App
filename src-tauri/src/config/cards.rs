@@ -50,11 +50,9 @@ fn update_card_config(
     // frontend only disables entries that already carry an ICCID, so nothing
     // stops the user from linking one physical card into two empty entries.
     if !content.iccid.is_empty() {
-        if let Some((owner, _)) = config
-            .cards
-            .iter()
-            .find(|(number, card)| number.as_str() != card_number && card.iccid == content.iccid)
-        {
+        if let Some((owner, _)) = config.cards.iter().find(|(number, card)| {
+            number.as_str() != card_number && card.iccid.eq_ignore_ascii_case(&content.iccid)
+        }) {
             return Err(format!(
                 "ICCID {} is already linked to card {}; unlink it there before assigning it to {}",
                 content.iccid, owner, card_number
@@ -518,6 +516,28 @@ mod tests {
             err.to_string().contains("already linked"),
             "unexpected error: {err}"
         );
+
+        // The same ICCID in lowercase hex is the same physical card.
+        let mut lowercase = cfg
+            .cards
+            .get("FEDCBA9876543210")
+            .cloned()
+            .expect("second card");
+        lowercase.iccid = "aa22334455667788".to_string();
+        let mut cased = load_config(&path).expect("load");
+        cased
+            .cards
+            .get_mut("ABCDEF0123456789")
+            .expect("first card")
+            .iccid = "AA22334455667788".to_string();
+        save_config(&path, &cased).expect("save");
+        let err = update_card_config(&path, "FEDCBA9876543210", lowercase)
+            .expect_err("a duplicate ICCID differing only in case must be rejected");
+        assert!(
+            err.to_string().contains("already linked"),
+            "unexpected error: {err}"
+        );
+        save_config(&path, &cfg).expect("restore");
 
         // The file is untouched: the second entry still has no ICCID.
         let loaded = load_config(&path).expect("load");

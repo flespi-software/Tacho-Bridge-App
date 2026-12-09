@@ -157,13 +157,8 @@ pub(super) fn set_active_rack_port_for_test(rack_id: &str, port_name: Option<&st
     };
 }
 
-/// Locks a mutex, recovering from poisoning: a panic in any holder must not
-/// permanently kill the rack stack. Every guarded value in this module is safe
-/// to reuse after a panic — plain collections replaced in whole assignments,
-/// never left half-updated. Shared by all `com_port` submodules.
-fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
+// poison-tolerant lock, shared by all `com_port` submodules
+use crate::lock;
 
 /// Highest slot address a rack can have.
 const SLOT_MAX: u16 = 240;

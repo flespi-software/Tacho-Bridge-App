@@ -194,8 +194,8 @@ pub(crate) async fn poll_bounded(
 /// Builds an MQTT client and its event loop with the settings every connection
 /// in the app shares: broker credentials from config and the common keep-alive.
 ///
-/// Used by all four connection loops (the per-card APDU bridge, the app-level
-/// connection, and the rack and rack-card loops) so they cannot drift apart on
+/// Used by all three connection loops (the reader card APDU bridge, the
+/// app-level connection and the rack card loop) so they cannot drift apart on
 /// how they authenticate or how quickly a dead link is detected. Callers log
 /// the attempt themselves — each has its own identifiers to report.
 pub(crate) fn build_mqtt_client(
@@ -253,8 +253,8 @@ fn tls_transport() -> Option<rumqttc::Transport> {
 }
 
 /// Applies the MQTT credentials to freshly built connection options — see
-/// `resolved_credentials`. Shared by all four MQTT loops (app, per-card,
-/// rack, rack-card) so authentication can never be enabled for one transport
+/// `resolved_credentials`. Shared by all three MQTT loops (app, reader card,
+/// rack card) so authentication can never be enabled for one transport
 /// and forgotten for another.
 pub(crate) fn apply_mqtt_credentials(mqtt_options: &mut MqttOptions) {
     match resolved_credentials() {
@@ -310,9 +310,7 @@ fn report_auth_rejection(log_header: &str, code: &str) {
         let _ = crate::global_app_handle::app_refused(app_refused_message(&ident, enabled));
         return;
     }
-    let mut last = AUTH_REJECTED_NOTIFIED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut last = crate::lock(&AUTH_REJECTED_NOTIFIED);
     if last.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
         return;
     }

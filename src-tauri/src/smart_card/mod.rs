@@ -100,13 +100,6 @@ impl ProcessingCard {
 pub static TASK_POOL: LazyLock<Arc<Mutex<Vec<ProcessingCard>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(Vec::new())));
 
-/// Poison-tolerant lock for the plain bookkeeping maps of this module: a
-/// panic in one sweep must not turn every later sweep into a panic too.
-fn lock_map<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 
 /// Manually syncs the cards, from the frontend or from anywhere in the
 /// backend.

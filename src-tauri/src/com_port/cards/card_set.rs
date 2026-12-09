@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use crate::com_port::rack::take_rebind;
+use crate::com_port::rack::{clear_rebind, rebind_mark};
 use crate::com_port::state::update_rack_card_ui;
 use crate::com_port::transport::SharedPort;
 use crate::com_port::{linked_rack_ports, lock, rack_port_is_live};
@@ -181,7 +181,8 @@ pub(in crate::com_port) async fn apply_cards_set(
     }
     // a set that follows a `link up` closes a full re-discovery: the sessions it
     // lists re-publish their link reports, every other set leaves them alone
-    let rebind = take_rebind(&rack_id);
+    let rebind_seen = rebind_mark(&rack_id);
+    let rebind = rebind_seen.is_some();
     log::info!(
         "{} [CARDS] status=set_received count={} rebind={}",
         log_header,
@@ -287,6 +288,9 @@ pub(in crate::com_port) async fn apply_cards_set(
         .await;
     }
 
+    if let Some(mark) = rebind_seen {
+        clear_rebind(&rack_id, mark);
+    }
     true
 }
 

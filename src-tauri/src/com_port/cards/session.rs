@@ -183,7 +183,7 @@ pub(super) async fn rack_card_mqtt_loop(
     let session = NEXT_AUTH_SESSION.fetch_add(1, Ordering::Relaxed);
     let log_header = format!("RACKCARD {} |", card_number);
 
-    // same waiting policy as the rack loop: the server may not be configured yet
+    // the server may not be configured yet: wait for it like the other connection loops
     let (host, port) = loop {
         let full_host = get_from_cache(CacheSection::Server, "host");
         match split_host_to_parts(&full_host) {

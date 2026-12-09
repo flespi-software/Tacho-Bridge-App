@@ -18,9 +18,7 @@ static APP_HANDLE: LazyLock<Mutex<Option<AppHandle>>> = LazyLock::new(|| Mutex::
 /// poisoned the mutex — a cascading panic here would silently kill every
 /// later `emit_*` call.
 fn lock_handle() -> std::sync::MutexGuard<'static, Option<AppHandle>> {
-    APP_HANDLE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    crate::lock(&APP_HANDLE)
 }
 
 /// Set in a headless run: there is no frontend, so an emit without an app
@@ -99,9 +97,10 @@ pub fn card_emit_event(
     online: Option<bool>,
     authentication: Option<bool>,
 ) {
-    let problem = CARD_PROBLEMS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    // Emitted under the lock: a replay must not land an older state after this one.
+    // The problem is read under it too, so a concurrent `set_card_problem` is never undone.
+    let mut readers = crate::lock(&READER_STATES);
+    let problem = crate::lock(&CARD_PROBLEMS)
         .get(&card_number)
         .cloned();
     let payload = TachoState {
@@ -114,10 +113,6 @@ pub fn card_emit_event(
         problem,
     };
 
-    // Emitted under the lock: a replay must not land an older state after this one.
-    let mut readers = READER_STATES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // A reader that left the bus is dropped from the UI for good.
     if is_reader_gone_state(&payload.card_state) {
         readers.remove(&payload.reader_name);
@@ -136,17 +131,17 @@ static READER_STATES: LazyLock<Mutex<std::collections::BTreeMap<String, TachoSta
 
 /// Reader cards the server refused to serve, by card number, with the
 /// reason. Kept apart from the reader states: every state event of the
-/// card carries it, whichever task emits the event.
+/// card carries it, whichever task emits the event. Locked only under
+/// `READER_STATES`, so a state and its problem change together.
 static CARD_PROBLEMS: LazyLock<Mutex<std::collections::HashMap<String, String>>> =
     LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
 /// Sets or clears the reason the server does not serve a reader card and
 /// re-emits the state of the reader that holds it.
 pub fn set_card_problem(card_number: &str, problem: Option<String>) {
+    let mut readers = crate::lock(&READER_STATES);
     {
-        let mut problems = CARD_PROBLEMS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut problems = crate::lock(&CARD_PROBLEMS);
         if problems.get(card_number) == problem.as_ref() {
             return;
         }
@@ -155,9 +150,6 @@ pub fn set_card_problem(card_number: &str, problem: Option<String>) {
             None => problems.remove(card_number),
         };
     }
-    let mut readers = READER_STATES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     for state in readers.values_mut() {
         if state.card_number == card_number {
             state.problem = problem.clone();
@@ -169,9 +161,7 @@ pub fn set_card_problem(card_number: &str, problem: Option<String>) {
 /// Whether any reader currently shows an authentication in progress (the
 /// state its card session last reported).
 pub fn any_reader_authenticating() -> bool {
-    READER_STATES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    crate::lock(&READER_STATES)
         .values()
         .any(|state| state.authentication == Some(true))
 }
@@ -179,9 +169,7 @@ pub fn any_reader_authenticating() -> bool {
 /// Re-emits the last reported state of every reader (`global-cards-sync`).
 pub fn emit_current_reader_states() {
     // Emitted under the lock, in order with `card_emit_event`.
-    let readers = READER_STATES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let readers = crate::lock(&READER_STATES);
     for state in readers.values() {
         emit_to_frontend("global-cards-sync", state.clone());
     }
@@ -218,9 +206,7 @@ static APP_STATUS_ORDER: Mutex<()> = Mutex::new(());
 
 /// Emits the app connection status to the frontend and caches it for replay.
 pub fn app_emit_event(online: bool) {
-    let _order = APP_STATUS_ORDER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _order = crate::lock(&APP_STATUS_ORDER);
     APP_ONLINE.store(online, Ordering::SeqCst);
     emit_to_frontend("app-connection-status", online);
     if online {
@@ -238,9 +224,7 @@ fn clear_app_refused() {
 /// The server is no longer known to refuse the app connection: it is not
 /// reached at all, or the connection is being set up anew.
 pub fn app_refusal_over() {
-    let _order = APP_STATUS_ORDER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _order = crate::lock(&APP_STATUS_ORDER);
     clear_app_refused();
 }
 
@@ -249,17 +233,13 @@ pub fn app_refusal_over() {
 static APP_REFUSED: Mutex<Option<String>> = Mutex::new(None);
 
 fn lock_app_refused() -> std::sync::MutexGuard<'static, Option<String>> {
-    APP_REFUSED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    crate::lock(&APP_REFUSED)
 }
 
 /// Tells the frontend that the server refuses the app connection, and why.
 /// Returns false when it is told so already.
 pub fn app_refused(message: String) -> bool {
-    let _order = APP_STATUS_ORDER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _order = crate::lock(&APP_STATUS_ORDER);
     let mut refused = lock_app_refused();
     if refused.as_deref() == Some(message.as_str()) {
         return false;
@@ -273,9 +253,7 @@ pub fn app_refused(message: String) -> bool {
 /// freshly loaded webview shows the real status without waiting for the next
 /// OFFLINE<->ONLINE transition.
 pub fn emit_current_app_connection() {
-    let _order = APP_STATUS_ORDER
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _order = crate::lock(&APP_STATUS_ORDER);
     emit_to_frontend("app-connection-status", APP_ONLINE.load(Ordering::SeqCst));
     emit_to_frontend("app-connection-refused", lock_app_refused().clone());
 }
@@ -410,9 +388,7 @@ fn emit_rack_states(states: Vec<RackState>) {
 fn mutate_rack_states_and_emit(
     mutate: impl FnOnce(&mut std::collections::BTreeMap<String, RackState>) -> bool,
 ) {
-    let mut guard = RACK_STATES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut guard = crate::lock(&RACK_STATES);
     if !mutate(&mut guard) {
         return;
     }
@@ -500,9 +476,7 @@ pub fn rack_mark_scan_started(rack_id: &str) {
 /// waiting for the next connect/disconnect transition.
 pub fn emit_current_rack_state() {
     // Emitted under the lock, in order with `mutate_rack_states_and_emit`.
-    let guard = RACK_STATES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let guard = crate::lock(&RACK_STATES);
     if !guard.is_empty() {
         emit_rack_states(guard.values().cloned().collect());
     }

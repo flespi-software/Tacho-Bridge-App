@@ -24,6 +24,15 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{async_runtime, Listener, Manager, RunEvent, WindowEvent}; // Tauri application framework and async runtime.
 
+/// Locks a std mutex, recovering it from poisoning: a panic in one holder must
+/// not turn every later caller into a panic too. The guarded values are plain
+/// state replaced in whole assignments, never left half-updated.
+pub(crate) fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Set once the tray icon is successfully created. While the tray is active,
 /// closing the window only hides it and the APDU bridge keeps running in the
 /// background; if the tray could not be created (e.g. a Linux desktop without

@@ -12,7 +12,6 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use chrono::{Duration, Local, NaiveDateTime};
-use rumqttc::v5::mqttbytes::QoS;
 use rumqttc::v5::AsyncClient;
 use serde_json::{json, Value};
 use tauri::async_runtime;
@@ -27,11 +26,6 @@ const CHUNK_SIZE: usize = 1024 * 1024;
 /// debug-level log would otherwise be buffered in RAM in full.
 const MAX_SLICE_BYTES: usize = 128 * 1024 * 1024;
 
-/// Per-publish deadline. A publish into a client whose event loop died (e.g.
-/// the app connection was replaced) would otherwise block forever and keep
-/// ACTIVE_REQUEST occupied, silently dropping every future fetch_logs.
-const PUBLISH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-
 /// The request currently being served; the server re-sends the command when
 /// the reply is slow, so duplicates must not start a second upload.
 static ACTIVE_REQUEST: Mutex<Option<u64>> = Mutex::new(None);
@@ -39,9 +33,7 @@ static ACTIVE_REQUEST: Mutex<Option<u64>> = Mutex::new(None);
 /// Poison-recovering lock, matching the convention in the config module: a panic in
 /// one holder must not make every later fetch_logs dispatch panic in turn.
 fn lock_active_request() -> std::sync::MutexGuard<'static, Option<u64>> {
-    ACTIVE_REQUEST
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    crate::lock(&ACTIVE_REQUEST)
 }
 
 /// Clears ACTIVE_REQUEST when dropped. Held across the upload so the slot is
@@ -197,7 +189,9 @@ async fn run_upload(client: &AsyncClient, log_header: &str, request_id: u64, per
     );
 }
 
-/// Publishes one payload under the per-publish deadline.
+/// Publishes one payload under the per-publish deadline: a publish into a
+/// client whose event loop died would otherwise block forever and keep
+/// ACTIVE_REQUEST occupied, silently dropping every future fetch_logs.
 /// Returns false when the publish failed or stalled and the upload must stop.
 async fn publish_with_timeout(
     client: &AsyncClient,
@@ -205,27 +199,14 @@ async fn publish_with_timeout(
     topic: String,
     payload: Vec<u8>,
 ) -> bool {
-    let published = tokio::time::timeout(
-        PUBLISH_TIMEOUT,
-        client.publish(topic.clone(), QoS::AtLeastOnce, false, payload),
-    )
-    .await;
-    match published {
-        Ok(Ok(())) => true,
-        Ok(Err(e)) => {
+    match crate::commands_settings::publish_bounded(client, &topic, payload).await {
+        Ok(()) => true,
+        Err(e) => {
             log::error!(
-                "{} [LOGS] status=publish_failed topic={} err={:?}",
+                "{} [LOGS] status=publish_failed topic={} err={}",
                 log_header,
                 topic,
                 e
-            );
-            false
-        }
-        Err(_) => {
-            log::error!(
-                "{} [LOGS] status=publish_timeout topic={}",
-                log_header,
-                topic
             );
             false
         }

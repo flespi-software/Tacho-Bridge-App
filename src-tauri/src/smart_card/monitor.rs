@@ -40,10 +40,7 @@ static RESCAN_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// Publishes (Some) or clears (None) the context slot used by `request_rescan`
 /// to cancel a blocked `get_status_change` from another thread.
 fn set_monitor_ctx(ctx: Option<Context>) {
-    let mut slot = match MONITOR_CTX.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let mut slot = crate::lock(&MONITOR_CTX);
     *slot = ctx;
 }
 
@@ -56,10 +53,7 @@ fn set_monitor_ctx(ctx: Option<Context>) {
 pub fn request_rescan() {
     RESCAN_REQUESTED.store(true, Ordering::SeqCst);
 
-    let guard = match MONITOR_CTX.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let guard = crate::lock(&MONITOR_CTX);
     match guard.as_ref() {
         Some(ctx) => match ctx.cancel() {
             Ok(()) => info!("Rescan requested: monitor get_status_change cancelled"),

@@ -187,7 +187,7 @@ pub async fn update_server(
         // The rack card session loops resolve the broker host once at start;
         // reader-backed cards migrate via manual_sync_cards, the racks need an
         // explicit restart of their sessions.
-        if old_host != host {
+        if old_host.trim() != host.trim() {
             crate::com_port::restart_rack_links("server_host_changed");
         }
 

@@ -10,7 +10,8 @@
 //! is profile-driven, so a future device type is a new profile entry plus its
 //! own server-instruction handler — the scan and the transport need no changes.
 //! Every matching device is returned: several racks on separate USB ports are
-//! all served, each through its own connection (see `rack_connection`).
+//! all served, each under its own `rack/<serial>/` topics of the application
+//! connection.
 
 use std::time::Duration;
 

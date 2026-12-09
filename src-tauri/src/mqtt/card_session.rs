@@ -359,7 +359,7 @@ struct CardSession {
     /// The pool entry's retirement flag (see `ProcessingCard::retired`).
     retired: Arc<AtomicBool>,
     reader_name: CString,
-    /// Resolved when the task starts (see `resolve_iccid`).
+    /// Read by the reader sweep before the session is spawned (the card caches it).
     iccid: String,
     atr: String,
     log_header: String,
@@ -424,7 +424,7 @@ impl CardSession {
             session_id,
             retired,
             reader_name,
-            iccid: String::new(),
+            iccid: managed_card.iccid.get().cloned().unwrap_or_default(),
             atr,
             managed_card,
             mqtt_client,
@@ -443,10 +443,6 @@ impl CardSession {
     }
 
     async fn run(mut self, mut eventloop: EventLoop) {
-        let Some(iccid) = self.resolve_iccid().await else {
-            return;
-        };
-        self.iccid = iccid;
         log::info!(
             "{} [CONN] phase=eventloop status=started reader={} iccid={}",
             self.log_header,
@@ -499,59 +495,6 @@ impl CardSession {
             Ok(()) => log::debug!("{} MQTT response published successfully", self.log_header),
             Err(e) => log::error!("{} MQTT publish failed: {:?}", self.log_header, e),
         }
-    }
-
-    /// The ICCID the probe cached. `None` when it cannot be read: the task
-    /// then ends, after dropping its own pool entry.
-    async fn resolve_iccid(&self) -> Option<String> {
-        match self.managed_card.get_iccid().await {
-            Ok(iccid) => {
-                log::info!(
-                    "{} [CONN] phase=init status=iccid_resolved",
-                    self.log_header
-                );
-                return Some(iccid);
-            }
-            Err(e) => log::error!(
-                "{} [CONN] phase=init status=aborted reason=iccid_resolve_failed err={}",
-                self.log_header,
-                e
-            ),
-        }
-        self.emit(Some(false), None);
-        // Drop our own pool entry before giving up. The task is about to end,
-        // so the entry would sit there dead — `ensure_connection` only
-        // reclaims it when the SAME card is detected again, which for a
-        // reader-backed card needs a re-plug or a rescan. Until then the stale
-        // entry makes the card look served and blocks a rack-backed session
-        // for the same number from starting.
-        //
-        // Matched by session_id, not client_id: the card may have moved to
-        // another reader while this task was still starting, in which case the
-        // pool already holds the successor's entry under the same client_id —
-        // and removing THAT one would orphan a live session (unstoppable by
-        // remove_connections, invisible to the served_by_reader guard).
-        //
-        // Ordering is safe: the spawning `ensure_connection` holds the
-        // TASK_POOL lock across the spawn and releases it only after pushing
-        // our entry, so this lock cannot be taken before the entry exists.
-        let mut pool = TASK_POOL.lock().await;
-        if let Some(index) = pool
-            .iter()
-            .position(|card| card.session_id == self.session_id)
-        {
-            pool.remove(index).retire();
-            log::info!(
-                "{} [CONN] phase=init status=pool_entry_dropped reason=iccid_resolve_failed",
-                self.log_header
-            );
-        }
-        drop(pool);
-        // The dropped entry may have been the reason a rack-backed session for
-        // this number was skipped (served_by_reader) — retry the rack side now
-        // that the number is free again.
-        crate::com_port::connect_pending_rack_cards().await;
-        None
     }
 
     /// A successful poll: the first one after a connect brings the card online.

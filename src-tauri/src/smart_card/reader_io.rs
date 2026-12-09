@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::sync::Arc;
 
-use super::lock_map;
+use crate::lock;
 
 /// Number of PC/SC calls per reader currently running (or queued) on the
 /// blocking pool. A PC/SC call cannot be interrupted: when its caller gives up
@@ -26,7 +26,7 @@ pub(super) struct ReaderIoGuard(Arc<CStr>);
 
 impl ReaderIoGuard {
     pub(super) fn new(reader_name: &Arc<CStr>) -> Self {
-        *lock_map(&READER_IO_IN_FLIGHT)
+        *lock(&READER_IO_IN_FLIGHT)
             .entry(reader_name.as_ref().to_owned())
             .or_insert(0) += 1;
         Self(Arc::clone(reader_name))
@@ -35,7 +35,7 @@ impl ReaderIoGuard {
 
 impl Drop for ReaderIoGuard {
     fn drop(&mut self) {
-        let mut in_flight = lock_map(&READER_IO_IN_FLIGHT);
+        let mut in_flight = lock(&READER_IO_IN_FLIGHT);
         if let Some(count) = in_flight.get_mut(self.0.as_ref()) {
             *count = count.saturating_sub(1);
             if *count == 0 {
@@ -47,7 +47,7 @@ impl Drop for ReaderIoGuard {
 
 /// True while a blocking PC/SC call on this reader has not returned yet.
 pub(super) fn reader_io_in_flight(reader_name: &CStr) -> bool {
-    lock_map(&READER_IO_IN_FLIGHT).contains_key(reader_name)
+    lock(&READER_IO_IN_FLIGHT).contains_key(reader_name)
 }
 
 /// `reader_io_in_flight` by the reader name as `ProcessingCard` stores it.
