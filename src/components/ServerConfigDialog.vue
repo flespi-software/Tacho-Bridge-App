@@ -48,7 +48,13 @@
               <q-icon name="mdi-server-network" size="xs" />
             </template>
           </q-input>
-          <q-toggle v-model="tlsEnabled" label="TLS" dense class="q-mt-sm">
+          <q-toggle
+            :model-value="tlsEnabled"
+            label="TLS"
+            dense
+            class="q-mt-sm"
+            @update:model-value="onTlsToggle"
+          >
             <q-tooltip anchor="bottom middle" self="top middle" max-width="320px">
               Encrypts every connection to the server, on any port. Switch it on when TLS is enabled
               for the server port (the flespi channel TLS option), off otherwise.
@@ -262,6 +268,33 @@
     </q-card>
   </q-dialog>
 
+  <q-dialog v-model="tlsWarningOpen" persistent>
+    <q-card style="max-width: 420px">
+      <q-card-section class="row items-center q-pb-sm">
+        <q-icon name="mdi-lan-disconnect" size="24px" color="warning" class="q-mr-sm" />
+        <div class="text-h6">Connections will be re-established</div>
+      </q-card-section>
+      <q-card-section class="q-pt-none">
+        Changing TLS closes every connection to the server and opens it again once the settings are
+        saved. A card authentication in progress will be interrupted.
+      </q-card-section>
+      <q-card-section class="q-pt-none">
+        <q-checkbox v-model="tlsWarningSkip" label="Don't show this again" dense />
+      </q-card-section>
+      <q-card-actions align="right">
+        <q-btn flat no-caps label="Cancel" class="app-dialog-cancel" v-close-popup />
+        <q-btn
+          unelevated
+          no-caps
+          label="Change"
+          class="cb-btn-primary"
+          v-close-popup
+          @click="confirmTlsToggle"
+        />
+      </q-card-actions>
+    </q-card>
+  </q-dialog>
+
   <q-dialog v-model="changelogOpen">
     <!-- A dialog cannot outgrow the app window (it is part of the webview
          page), so it takes nearly the whole window instead. -->
@@ -339,6 +372,38 @@ const isIdentValid = computed(() => TBA_IDENT_REGEXP.test(identInput.value))
 
 const hostValue = ref('')
 const tlsEnabled = ref(false)
+// The TLS switch warns that the change reconnects everything; the "don't show
+// this again" choice is a view preference of this machine, kept by the webview.
+const TLS_WARNING_SKIP_KEY = 'tba.tlsWarningSkip'
+const tlsWarningOpen = ref(false)
+const tlsWarningSkip = ref(false)
+let tlsPending = false
+function onTlsToggle(value: boolean) {
+  let skip = false
+  try {
+    skip = localStorage.getItem(TLS_WARNING_SKIP_KEY) === 'true'
+  } catch {
+    // no storage: warn every time
+  }
+  if (skip) {
+    tlsEnabled.value = value
+    return
+  }
+  // The switch stays as it is until the warning is confirmed.
+  tlsPending = value
+  tlsWarningSkip.value = false
+  tlsWarningOpen.value = true
+}
+function confirmTlsToggle() {
+  tlsEnabled.value = tlsPending
+  if (tlsWarningSkip.value) {
+    try {
+      localStorage.setItem(TLS_WARNING_SKIP_KEY, 'true')
+    } catch {
+      // no storage: the warning shows again next time
+    }
+  }
+}
 // Same rule as the backend's split_host_to_parts: host:port, an IPv6 literal
 // in brackets, port 1..65535.
 const isHostValid = computed(() => {
