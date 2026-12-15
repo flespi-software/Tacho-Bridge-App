@@ -210,6 +210,7 @@ pub fn app_emit_event(online: bool) {
     if online {
         // Connected: whatever the server refused before is settled.
         clear_app_refused();
+        clear_tls_failure();
     }
 }
 
@@ -247,6 +248,47 @@ pub fn app_refused(message: String) -> bool {
     true
 }
 
+/// A TLS connection the server's certificate (or handshake) refused: the
+/// address it was refused on and why, as a sentence for the user.
+#[derive(Clone, PartialEq, Serialize)]
+pub struct TlsFailure {
+    pub host: String,
+    pub reason: String,
+}
+
+// The TLS failure the window shows; `None` while there is none. Cached like
+// the refusal above, for the same replay. Every MQTT loop fails the same way
+// on every retry: only a change of it reaches the window and the log.
+static TLS_FAILURE: Mutex<Option<TlsFailure>> = Mutex::new(None);
+
+/// Tells the frontend that TLS connections to the server fail, and why.
+/// Returns false when it is told so already.
+pub fn tls_failed(host: String, reason: String) -> bool {
+    let _order = crate::lock(&APP_STATUS_ORDER);
+    let failure = TlsFailure { host, reason };
+    let mut current = crate::lock(&TLS_FAILURE);
+    if current.as_ref() == Some(&failure) {
+        return false;
+    }
+    *current = Some(failure.clone());
+    emit_to_frontend("tls-failure", Some(failure));
+    true
+}
+
+fn clear_tls_failure() {
+    if crate::lock(&TLS_FAILURE).take().is_some() {
+        emit_to_frontend("tls-failure", None::<TlsFailure>);
+    }
+}
+
+/// The connections are being set up anew (settings saved, a reconnect): a
+/// TLS failure seen before is reported again if it repeats, so the window
+/// shows it at the moment of connecting.
+pub fn tls_failure_over() {
+    let _order = crate::lock(&APP_STATUS_ORDER);
+    clear_tls_failure();
+}
+
 /// Re-emits the cached app connection status. Called on `frontend-loaded` so a
 /// freshly loaded webview shows the real status without waiting for the next
 /// OFFLINE<->ONLINE transition.
@@ -254,6 +296,7 @@ pub fn emit_current_app_connection() {
     let _order = crate::lock(&APP_STATUS_ORDER);
     emit_to_frontend("app-connection-status", APP_ONLINE.load(Ordering::SeqCst));
     emit_to_frontend("app-connection-refused", lock_app_refused().clone());
+    emit_to_frontend("tls-failure", crate::lock(&TLS_FAILURE).clone());
 }
 
 /// Frontend pull of the cached app connection status — covers the race where

@@ -30,6 +30,10 @@ pcsc = "2.9.0"
 hex = "0.4.3"
 sha2 = "0.11" # frame digests in the debug log, card list hashes for the server sync
 rumqttc = "0.25.1"
+# The system root certificates for the broker TLS, loaded here rather than by
+# rumqttc's default config: that one panics on any unreadable certificate of
+# the system store. Same version rumqttc pulls in.
+rustls-native-certs = "0.8"
 # Formats a record into one buffer before taking the logger lock: one write
 # per line, and a panicking argument cannot fire inside the lock.
 fern = { version = "0.7.1", features = ["meta-logging-in-format"] }

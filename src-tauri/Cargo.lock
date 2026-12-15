@@ -3946,6 +3946,7 @@ dependencies = [
  "nusb",
  "pcsc",
  "rumqttc",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "serde_norway",

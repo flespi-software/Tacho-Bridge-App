@@ -2,9 +2,11 @@
 //! card sessions, the app connection, the rack card sessions), and the
 //! one-line reporting of their connection failures.
 
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use rumqttc::v5::{AsyncClient, ConnectionError, MqttOptions, StateError};
+use rumqttc::tokio_rustls::rustls;
+use rumqttc::v5::{AsyncClient, ConnectionError, MqttOptions, StateError, TlsError};
 
 use crate::config::{get_from_cache, CacheSection};
 
@@ -37,6 +39,12 @@ pub(crate) fn classify_connection_error(e: &ConnectionError) -> (String, bool) {
                 | K::UnexpectedEof
         );
         (format!("io_{:?}", io.kind()), expected)
+    }
+
+    // A refused certificate is reported once, in full, by `report_tls_failure`:
+    // every retry after it is the same failure again, one short line each.
+    if let Some(failure) = tls_failure(e) {
+        return (failure.kind.to_string(), true);
     }
 
     match e {
@@ -123,6 +131,9 @@ pub(crate) fn log_connection_failure(
     if let (true, ConnectionError::ConnectionRefused(code)) = (is_refusal(e), e) {
         report_auth_rejection(log_header, &format!("{:?}", code));
     }
+    if let Some(failure) = tls_failure(e) {
+        report_tls_failure(log_header, &failure, e);
+    }
     if expected {
         log::warn!(
             "{} [{}] state={} kind={} retry_in={}s",
@@ -202,50 +213,214 @@ pub(crate) fn build_mqtt_client(
     let mut mqtt_options = MqttOptions::new(client_id.into(), host, port);
     mqtt_options.set_keep_alive(Duration::from_secs(MQTT_KEEP_ALIVE_SECS));
     if crate::config::server_uses_tls(port) {
-        match tls_transport() {
-            Some(transport) => {
-                mqtt_options.set_transport(transport);
-                apply_mqtt_credentials(&mut mqtt_options);
-            }
-            // The credentials stay home: they would otherwise go out in
-            // clear text on a connection configured as TLS.
-            None => log::error!(
-                "[CONN] TLS configured for port {} but TLS is unavailable: connecting without TLS and without credentials",
-                port
-            ),
-        }
-    } else {
-        apply_mqtt_credentials(&mut mqtt_options);
+        // TLS on means TLS or no connection: never plain TCP behind the
+        // user's back, see `tls_transport`.
+        mqtt_options.set_transport(tls_transport());
     }
+    apply_mqtt_credentials(&mut mqtt_options);
     // No Debug dump of mqtt_options anywhere: it would print the credentials.
     AsyncClient::new(mqtt_options, MQTT_CHANNEL_CAPACITY)
 }
 
 /// TLS transport with the system root certificates, built once and shared by
-/// every connection. `None` when it cannot be built.
+/// every connection.
 ///
-/// rumqttc's default config panics on any unreadable system certificate and
-/// uses rustls' process-default crypto provider, which is ambiguous here (two
-/// providers are compiled in) — so the provider is installed explicitly and
-/// the build runs under `catch_unwind`.
-fn tls_transport() -> Option<rumqttc::Transport> {
-    static TRANSPORT: std::sync::OnceLock<Option<rumqttc::Transport>> = std::sync::OnceLock::new();
+/// Never a fallback to plain TCP: a connection the user configured as TLS that
+/// went out unencrypted would hand the card's APDU bridge to anyone on the
+/// path. When no root certificate can be loaded the store stays empty, every
+/// handshake then fails verification, and that is reported to the user
+/// (`report_tls_failure`) like any other refused certificate.
+///
+/// Built here instead of with rumqttc's default config, which panics on any
+/// certificate of the system store it cannot read or parse: one odd entry
+/// would disable TLS on that machine. Those are skipped and logged instead.
+/// The crypto provider is installed explicitly: two are compiled in, so
+/// rustls' process default would be ambiguous.
+fn tls_transport() -> rumqttc::Transport {
+    static TRANSPORT: OnceLock<rumqttc::Transport> = OnceLock::new();
     TRANSPORT
         .get_or_init(|| {
-            use rumqttc::tokio_rustls::rustls;
             // Err only when a provider is installed already — fine either way.
             let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-            match std::panic::catch_unwind(rumqttc::Transport::tls_with_default_config) {
-                Ok(transport) => Some(transport),
-                Err(_) => {
-                    log::error!(
-                        "[CONN] building the TLS configuration failed (system certificates)"
-                    );
-                    None
-                }
-            }
+            let config = rustls::ClientConfig::builder()
+                .with_root_certificates(system_root_certificates())
+                .with_no_client_auth();
+            rumqttc::Transport::tls_with_config(rumqttc::TlsConfiguration::Rustls(Arc::new(config)))
         })
         .clone()
+}
+
+/// Most unreadable system certificates logged one by one; the rest are counted.
+const ROOT_ERRORS_LOGGED: usize = 5;
+
+/// The trust anchors of the operating system. Certificates that cannot be
+/// read or parsed are skipped (logged), the usable ones are kept.
+fn system_root_certificates() -> rustls::RootCertStore {
+    let loaded = rustls_native_certs::load_native_certs();
+    for error in loaded.errors.iter().take(ROOT_ERRORS_LOGGED) {
+        log::warn!(
+            "[CONN] phase=tls_setup status=system_certificate_skipped err={}",
+            error
+        );
+    }
+    let mut roots = rustls::RootCertStore::empty();
+    let (added, ignored) = roots.add_parsable_certificates(loaded.certs);
+    if roots.is_empty() {
+        log::error!(
+            "[CONN] phase=tls_setup status=no_root_certificates load_errors={} unparsable={} hint=\"no server certificate can be verified: TLS connections will fail\"",
+            loaded.errors.len(),
+            ignored
+        );
+    } else {
+        log::info!(
+            "[CONN] phase=tls_setup status=roots_loaded roots={} unparsable={} load_errors={}",
+            added,
+            ignored,
+            loaded.errors.len()
+        );
+    }
+    roots
+}
+
+/// A connection attempt that failed in TLS itself: the server was reached and
+/// its certificate (or the handshake) was refused — not a network failure.
+struct TlsFailureCause {
+    /// Short stable kind for the log, `tls_` + what failed.
+    kind: &'static str,
+    /// What failed, as one sentence for the user.
+    reason: String,
+}
+
+/// The rustls error of a failed TLS handshake, if any. `ConnectionError::Tls`
+/// comes from the handshake only (rumqttc's `tls_connect`), so a link lost
+/// in the middle of a session is never taken for a refused certificate. The
+/// handshake failure itself reaches it as an `io::Error` wrapping rustls'.
+fn rustls_error(e: &ConnectionError) -> Option<&rustls::Error> {
+    match e {
+        ConnectionError::Tls(TlsError::TLS(error)) => Some(error),
+        ConnectionError::Tls(TlsError::Io(io)) => io.get_ref()?.downcast_ref::<rustls::Error>(),
+        _ => None,
+    }
+}
+
+/// Classifies a TLS failure of a connection attempt; `None` for anything else.
+fn tls_failure(e: &ConnectionError) -> Option<TlsFailureCause> {
+    use rustls::CertificateError as C;
+
+    let date = |time: &rustls::pki_types::UnixTime| {
+        i64::try_from(time.as_secs())
+            .ok()
+            .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
+            .map(|t| t.format("%Y-%m-%d").to_string())
+            .unwrap_or_else(|| "?".to_string())
+    };
+    let failure = |kind, reason: String| Some(TlsFailureCause { kind, reason });
+
+    let certificate = match rustls_error(e)? {
+        rustls::Error::InvalidCertificate(certificate) => certificate,
+        other => {
+            return failure(
+                "tls_handshake_failed",
+                format!("The TLS handshake with the server failed: {}.", other),
+            )
+        }
+    };
+    match certificate {
+        C::Expired => failure(
+            "tls_certificate_expired",
+            "The server certificate has expired.".to_string(),
+        ),
+        C::ExpiredContext { not_after, .. } => failure(
+            "tls_certificate_expired",
+            format!("The server certificate expired on {}.", date(not_after)),
+        ),
+        C::NotValidYet | C::NotValidYetContext { .. } => failure(
+            "tls_certificate_not_yet_valid",
+            "The server certificate is not valid yet: check the date and time of this computer."
+                .to_string(),
+        ),
+        C::NotValidForName => failure(
+            "tls_certificate_name_mismatch",
+            "The server certificate is issued for another name than the server address."
+                .to_string(),
+        ),
+        C::NotValidForNameContext {
+            expected,
+            presented,
+        } => failure(
+            "tls_certificate_name_mismatch",
+            format!(
+                "The server certificate is not issued for {}: it is issued for {}.",
+                expected.to_str(),
+                presented_names(presented)
+            ),
+        ),
+        C::UnknownIssuer => failure(
+            "tls_certificate_untrusted",
+            "The server certificate is not issued by a trusted certificate authority (self-signed or unknown issuer).".to_string(),
+        ),
+        C::Revoked => failure(
+            "tls_certificate_revoked",
+            "The server certificate has been revoked.".to_string(),
+        ),
+        other => failure(
+            "tls_certificate_invalid",
+            format!("The server certificate is invalid ({:?}).", other),
+        ),
+    }
+}
+
+/// Most certificate names listed in a name-mismatch reason.
+const PRESENTED_NAMES_SHOWN: usize = 5;
+
+/// The names of a certificate, as rustls reports them (`DnsName("host")`,
+/// `IpAddress(127.0.0.1)`), as a short readable list.
+fn presented_names(presented: &[String]) -> String {
+    if presented.is_empty() {
+        return "no name at all".to_string();
+    }
+    let plain = |name: &String| {
+        name.strip_prefix("DnsName(\"")
+            .and_then(|rest| rest.strip_suffix("\")"))
+            .or_else(|| {
+                name.strip_prefix("IpAddress(")
+                    .and_then(|rest| rest.strip_suffix(')'))
+            })
+            .unwrap_or(name.as_str())
+            .to_string()
+    };
+    let mut list = presented
+        .iter()
+        .take(PRESENTED_NAMES_SHOWN)
+        .map(plain)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if presented.len() > PRESENTED_NAMES_SHOWN {
+        list.push_str(&format!(
+            " and {} more",
+            presented.len() - PRESENTED_NAMES_SHOWN
+        ));
+    }
+    list
+}
+
+/// Reports a TLS failure: logged in full and raised in the window, once per
+/// connection setup — every MQTT loop hits the same certificate on every
+/// retry, and the window keeps it until a connection gets through or the
+/// connections are set up anew (`global_app_handle::tls_failed`).
+fn report_tls_failure(log_header: &str, failure: &TlsFailureCause, e: &ConnectionError) {
+    let host = get_from_cache(CacheSection::Server, "host");
+    if !crate::global_app_handle::tls_failed(host.clone(), failure.reason.clone()) {
+        return;
+    }
+    log::error!(
+        "{} [CONN] status=tls_failed kind={} host={} reason=\"{}\" err={:?} hint=\"no connection to the server is possible with TLS; further work is only possible unencrypted: switch TLS off in Settings\"",
+        log_header,
+        failure.kind,
+        host,
+        failure.reason,
+        e
+    );
 }
 
 /// Applies the MQTT credentials to freshly built connection options — see
@@ -323,4 +498,99 @@ fn report_auth_rejection(log_header: &str, code: &str) {
             message: message.to_string(),
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustls::pki_types::{ServerName, UnixTime};
+    use rustls::CertificateError;
+
+    /// A handshake failure the way it reaches the event loop: rustls' error
+    /// inside the `io::Error` of tokio-rustls.
+    fn handshake_error(error: rustls::Error) -> ConnectionError {
+        ConnectionError::Tls(TlsError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            error,
+        )))
+    }
+
+    fn certificate_error(error: CertificateError) -> ConnectionError {
+        handshake_error(rustls::Error::InvalidCertificate(error))
+    }
+
+    #[test]
+    fn name_mismatch_names_the_expected_host_and_the_certificate_names() {
+        let e = certificate_error(CertificateError::NotValidForNameContext {
+            expected: ServerName::try_from("ch1227228.flespi.gw")
+                .expect("valid name")
+                .to_owned(),
+            presented: vec![
+                "DnsName(\"localhost\")".to_string(),
+                "DnsName(\"apibox.localhost\")".to_string(),
+                "IpAddress(127.0.0.1)".to_string(),
+            ],
+        });
+        let failure = tls_failure(&e).expect("a TLS failure");
+        assert_eq!(failure.kind, "tls_certificate_name_mismatch");
+        assert_eq!(
+            failure.reason,
+            "The server certificate is not issued for ch1227228.flespi.gw: it is issued for localhost, apibox.localhost, 127.0.0.1."
+        );
+        // Every retry after the first report is one short WARN line.
+        assert_eq!(
+            classify_connection_error(&e),
+            ("tls_certificate_name_mismatch".to_string(), true)
+        );
+    }
+
+    #[test]
+    fn a_long_name_list_is_cut_short() {
+        let names: Vec<String> = (0..8).map(|i| format!("DnsName(\"h{i}\")")).collect();
+        assert_eq!(presented_names(&names), "h0, h1, h2, h3, h4 and 3 more");
+        assert_eq!(presented_names(&[]), "no name at all");
+    }
+
+    #[test]
+    fn expired_certificate_reports_its_end_date() {
+        let e = certificate_error(CertificateError::ExpiredContext {
+            time: UnixTime::since_unix_epoch(std::time::Duration::from_secs(1_800_000_000)),
+            // 2026-12-01 00:00:00 UTC
+            not_after: UnixTime::since_unix_epoch(std::time::Duration::from_secs(1_796_083_200)),
+        });
+        let failure = tls_failure(&e).expect("a TLS failure");
+        assert_eq!(failure.kind, "tls_certificate_expired");
+        assert_eq!(
+            failure.reason,
+            "The server certificate expired on 2026-12-01."
+        );
+    }
+
+    #[test]
+    fn untrusted_issuer_and_other_handshake_failures_are_tls_failures() {
+        let untrusted = tls_failure(&certificate_error(CertificateError::UnknownIssuer))
+            .expect("a TLS failure");
+        assert_eq!(untrusted.kind, "tls_certificate_untrusted");
+
+        let handshake = tls_failure(&ConnectionError::Tls(TlsError::TLS(
+            rustls::Error::HandshakeNotComplete,
+        )))
+        .expect("a TLS failure");
+        assert_eq!(handshake.kind, "tls_handshake_failed");
+    }
+
+    #[test]
+    fn network_failures_are_not_tls_failures() {
+        let reset = ConnectionError::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        assert!(tls_failure(&reset).is_none());
+        let in_tls = ConnectionError::Tls(TlsError::Io(std::io::Error::from(
+            std::io::ErrorKind::UnexpectedEof,
+        )));
+        assert!(tls_failure(&in_tls).is_none());
+    }
+
+    #[test]
+    fn the_tls_transport_is_built_without_a_fallback() {
+        assert!(matches!(tls_transport(), rumqttc::Transport::Tls(_)));
+    }
 }

@@ -185,13 +185,17 @@ const appRefused = ref(false)
 const serverReached = computed(() => appConnected.value || appRefused.value)
 let dismissAppRefused: (() => void) | null = null
 
-/// The refusal as a titled list. Built here, not from the backend text: the
-/// layout needs markup, and the ident is the only value in it (escaped).
-function appRefusedHtml(): string {
-  const ident = serverIdent.value.replace(
+function escapeHtml(text: string): string {
+  return text.replace(
     /[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c,
   )
+}
+
+/// The refusal as a titled list. Built here, not from the backend text: the
+/// layout needs markup, and the ident is the only value in it (escaped).
+function appRefusedHtml(): string {
+  const ident = escapeHtml(serverIdent.value)
   return [
     `<div class="tba-refused__title">The server doesn't know this application (ident ${ident})</div>`,
     '<ul class="tba-refused__list">',
@@ -219,6 +223,52 @@ function handleAppRefused(raw: unknown): void {
     timeout: 0,
     actions: [
       { label: 'Copy ident', color: 'primary', noDismiss: true, handler: copyIdent },
+      { label: 'Settings', color: 'primary', handler: () => (configOpen.value = true) },
+      { label: 'OK', color: 'primary' },
+    ],
+  })
+}
+
+/// A TLS connection the server's certificate (or handshake) refused.
+interface TlsFailure {
+  host: string
+  reason: string
+}
+
+function isTlsFailure(raw: unknown): raw is TlsFailure {
+  const value = raw as Partial<TlsFailure> | null
+  return typeof value?.host === 'string' && typeof value?.reason === 'string'
+}
+
+// TLS is on and the server certificate does not pass verification (expired,
+// issued for another name, untrusted): no connection is possible with TLS.
+// Raised once per connection setup, so the toast stays until dismissed; the
+// backend closes it when a connection gets through or is set up anew.
+let dismissTlsFailure: (() => void) | null = null
+
+function handleTlsFailure(raw: unknown): void {
+  dismissTlsFailure?.()
+  dismissTlsFailure = null
+  if (!isTlsFailure(raw)) return
+  dismissTlsFailure = Notify.create({
+    message: [
+      '<div class="tba-refused__title">Secure (TLS) connection to the server failed</div>',
+      `<div class="tba-refused__note">${escapeHtml(raw.reason)}</div>`,
+      `<div class="tba-refused__note">Server: ${escapeHtml(raw.host)}</div>`,
+      '<div class="tba-refused__note">The connection is not possible with TLS. Further work is only possible unencrypted: switch TLS off in Settings.</div>',
+    ].join(''),
+    html: true,
+    icon: 'mdi-alert',
+    iconColor: 'warning',
+    iconSize: '32px',
+    group: 'tba-tls-failure',
+    badgeStyle: 'display: none',
+    color: 'white',
+    textColor: 'dark',
+    position: 'center',
+    multiLine: true,
+    timeout: 0,
+    actions: [
       { label: 'Settings', color: 'primary', handler: () => (configOpen.value = true) },
       { label: 'OK', color: 'primary' },
     ],
@@ -371,6 +421,7 @@ const listenersReady = Promise.all([
     appConnected.value = raw === true
   }),
   on('app-connection-refused', handleAppRefused),
+  on('tls-failure', handleTlsFailure),
   on('global-notification', handleGlobalNotification),
   on('cards-sync-conflict', (raw) => {
     cardsSyncConflict.value = isCardsSyncConflict(raw) ? raw : null

@@ -79,6 +79,9 @@ const REFUSED_CLOSES_TO_REPORT: u32 = 3;
 #[tauri::command]
 pub async fn app_connection() {
     log::info!("[CONN] phase=app_connection status=start");
+    // Set up anew (settings saved, a reconnect): a TLS failure that repeats
+    // is shown again at this connection, not kept dismissed from before.
+    crate::global_app_handle::tls_failure_over();
 
     // Getting server data from the cache
     let full_host = get_from_cache(CacheSection::Server, "host");
