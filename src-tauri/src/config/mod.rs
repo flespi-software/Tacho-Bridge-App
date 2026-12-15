@@ -37,7 +37,7 @@ mod types;
 // Re-exported for the rest of the app: these are the only entry points.
 pub use cache::{
     debug_log_until, find_card_number_by_iccid, get_card_config_from_cache, get_from_cache,
-    saved_credentials, CacheSection,
+    saved_credentials, server_uses_tls, CacheSection,
 };
 pub use cards::{
     emit_all_card_configs, mutate_card_config, record_auth_result_detached, CardMutation,
@@ -110,6 +110,7 @@ pub async fn remove_card(cardnumber: String) -> Result<(), String> {
 pub async fn update_server(
     app: tauri::AppHandle,
     host: String,
+    tls: bool,
     ident: String,
     theme: String,
     beta_updates: bool,
@@ -151,6 +152,7 @@ pub async fn update_server(
         match update_server_config(
             &config_path,
             &host_for_task,
+            tls,
             &ident_for_task,
             &theme,
             beta_updates,
@@ -288,6 +290,7 @@ mod test_support {
             ident: Some("TBA0000000000001".to_string()),
             server: Some(ServerConfig {
                 host: "mqtt.example.com:8883".to_string(),
+                tls: None,
                 auth_enabled: None,
                 username: None,
                 password: None,

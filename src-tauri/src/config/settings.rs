@@ -15,7 +15,7 @@ use std::path::Path;
 use tauri::Emitter;
 
 // ───── Local Modules ─────
-use super::cache::{get_from_cache, load_config_to_cache, CacheSection};
+use super::cache::{get_from_cache, load_config_to_cache, server_uses_tls, CacheSection};
 use super::store::{config_write_guard, get_config_path, load_config, save_config};
 use super::types::{
     dark_theme_from_label, is_valid_ident, split_host_to_parts, AppearanceConfig, ServerConfig,
@@ -39,11 +39,12 @@ pub(super) fn update_appearance_config(
     Ok(())
 }
 
-/// Saves the settings dialog: server address, app ident, theme and update
-/// options, under the config write lock.
+/// Saves the settings dialog: server address, the TLS switch, app ident, theme
+/// and update options, under the config write lock.
 pub(super) fn update_server_config(
     config_path: &Path,
     host: &str,
+    tls: bool,
     ident: &str,
     theme: &str,
     beta_updates: bool,
@@ -74,6 +75,7 @@ pub(super) fn update_server_config(
     }
     config.server = Some(ServerConfig {
         host: host.to_string(),
+        tls: Some(tls),
         auth_enabled: previous.as_ref().and_then(|s| s.auth_enabled),
         username: previous.as_ref().and_then(|s| s.username.clone()),
         password: previous.and_then(|s| s.password),
@@ -172,7 +174,10 @@ pub fn emit_global_config_server(app: &tauri::AppHandle) -> Result<(), Box<dyn E
     let appearance = get_from_cache(CacheSection::Appearance, "dark_theme");
 
     let mut config_app_payload = HashMap::new();
+    // The switch as it is in effect, for the settings dialog.
+    let tls = split_host_to_parts(&host).is_ok_and(|(_, port)| server_uses_tls(port));
     config_app_payload.insert("host", host);
+    config_app_payload.insert("tls", tls.to_string());
     config_app_payload.insert("ident", ident);
     config_app_payload.insert("dark_theme", appearance);
     config_app_payload.insert(
@@ -232,7 +237,8 @@ mod tests {
 
         update_server_config(
             &path,
-            "new.example.com:8883",
+            "new.example.com:25537",
+            true,
             "TBA0000000000001",
             "Auto",
             true,
@@ -242,7 +248,8 @@ mod tests {
 
         let loaded = load_config(&path).expect("load");
         let server = loaded.server.expect("server section");
-        assert_eq!(server.host, "new.example.com:8883");
+        assert_eq!(server.host, "new.example.com:25537");
+        assert_eq!(server.tls, Some(true));
         assert_eq!(server.username.as_deref(), Some("FlespiToken"));
         assert_eq!(server.password.as_deref(), Some("secret"));
 
@@ -254,7 +261,7 @@ mod tests {
         let dir = unique_tmp_dir("sync_state_dropped");
         let path = dir.join("config.yaml");
         let save = |host: &str, ident: &str| {
-            update_server_config(&path, host, ident, "Auto", true, false).expect("update")
+            update_server_config(&path, host, false, ident, "Auto", true, false).expect("update")
         };
         let synced = || {
             let mut cfg = sample_config();

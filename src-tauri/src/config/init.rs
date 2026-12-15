@@ -66,6 +66,7 @@ fn salvage_server(server: &serde_norway::Value) -> Option<ServerConfig> {
     let host = text("host").filter(|host| !host.is_empty())?;
     Some(ServerConfig {
         host,
+        tls: server.get("tls").and_then(|v| v.as_bool()),
         auth_enabled: server.get("auth_enabled").and_then(|v| v.as_bool()),
         username: text("username"),
         password: text("password"),

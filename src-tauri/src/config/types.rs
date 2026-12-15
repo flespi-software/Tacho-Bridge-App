@@ -161,6 +161,11 @@ fn default_dark_theme() -> DarkTheme {
 #[derive(Serialize, Deserialize, Clone)]
 pub struct ServerConfig {
     pub host: String,
+    /// TLS for every broker connection, on any port (the settings dialog
+    /// switch). Absent (a config written before the switch existed) → TLS on
+    /// the standard MQTT-over-TLS port 8883 only, see `server_uses_tls`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<bool>,
     /// MQTT authentication of every broker connection (see `mqtt::credentials`):
     /// `true` → connect with the credentials below (or the ones entered for
     /// this run only, kept in memory — then the two fields are absent here);
@@ -181,6 +186,7 @@ impl std::fmt::Debug for ServerConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ServerConfig")
             .field("host", &self.host)
+            .field("tls", &self.tls)
             .field("auth_enabled", &self.auth_enabled)
             // usually a flespi token: as secret as the password
             .field("username", &self.username.as_ref().map(|_| "<redacted>"))

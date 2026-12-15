@@ -151,10 +151,6 @@ pub(crate) fn log_connection_failure(
 /// requests can vanish into a dead link after a resume or a network switch.
 pub(super) const MQTT_KEEP_ALIVE_SECS: u64 = 60;
 
-/// The standard MQTT-over-TLS port. A host configured with it gets a TLS
-/// transport: a plain CONNECT sent to a TLS listener fails forever.
-const MQTT_TLS_PORT: u16 = 8883;
-
 /// Capacity of the event loop's internal request channel.
 const MQTT_CHANNEL_CAPACITY: usize = 10;
 
@@ -205,16 +201,16 @@ pub(crate) fn build_mqtt_client(
 ) -> (AsyncClient, rumqttc::v5::EventLoop) {
     let mut mqtt_options = MqttOptions::new(client_id.into(), host, port);
     mqtt_options.set_keep_alive(Duration::from_secs(MQTT_KEEP_ALIVE_SECS));
-    if port == MQTT_TLS_PORT {
+    if crate::config::server_uses_tls(port) {
         match tls_transport() {
             Some(transport) => {
                 mqtt_options.set_transport(transport);
                 apply_mqtt_credentials(&mut mqtt_options);
             }
-            // The credentials stay home: on the TLS port they would otherwise
-            // go out in clear text.
+            // The credentials stay home: they would otherwise go out in
+            // clear text on a connection configured as TLS.
             None => log::error!(
-                "[CONN] TLS port {} configured but TLS is unavailable: connecting without TLS and without credentials",
+                "[CONN] TLS configured for port {} but TLS is unavailable: connecting without TLS and without credentials",
                 port
             ),
         }

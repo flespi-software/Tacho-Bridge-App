@@ -104,6 +104,7 @@ export const TBA_IDENT_REGEXP = /^TBA\d{13}$/
 // "true"/"false", timestamps as decimal unix seconds.
 export interface GlobalConfigServerPayload {
   host?: string
+  tls?: string
   ident?: string
   dark_theme?: string
   beta_updates?: string
@@ -119,6 +120,7 @@ export interface GlobalConfigServerPayload {
 
 const GLOBAL_CONFIG_SERVER_KEYS: readonly (keyof GlobalConfigServerPayload)[] = [
   'host',
+  'tls',
   'ident',
   'dark_theme',
   'beta_updates',

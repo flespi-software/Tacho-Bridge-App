@@ -178,6 +178,18 @@ pub fn debug_log_until() -> Option<u64> {
     cache_guard().debug_log_until
 }
 
+/// The standard MQTT-over-TLS port: without an explicit TLS choice in the
+/// config a server on it gets TLS, since a plain CONNECT sent to a TLS
+/// listener fails forever.
+const MQTT_TLS_PORT: u16 = 8883;
+
+/// Whether the broker connections use TLS: the saved switch, or the port rule
+/// for a config without one.
+pub fn server_uses_tls(port: u16) -> bool {
+    let saved = cache_guard().server.as_ref().and_then(|server| server.tls);
+    saved.unwrap_or(port == MQTT_TLS_PORT)
+}
+
 /// The credentials saved in the config, when a username is set. The switch
 /// (`auth_enabled`) is not checked here: the callers do that.
 pub fn saved_credentials() -> Option<(String, String)> {

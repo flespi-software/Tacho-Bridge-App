@@ -48,6 +48,12 @@
               <q-icon name="mdi-server-network" size="xs" />
             </template>
           </q-input>
+          <q-toggle v-model="tlsEnabled" label="TLS" dense class="q-mt-sm">
+            <q-tooltip anchor="bottom middle" self="top middle" max-width="320px">
+              Encrypts every connection to the server, on any port. Switch it on when TLS is enabled
+              for the server port (the flespi channel TLS option), off otherwise.
+            </q-tooltip>
+          </q-toggle>
         </q-card-section>
 
         <q-separator inset />
@@ -332,6 +338,7 @@ const identInput = computed({
 const isIdentValid = computed(() => TBA_IDENT_REGEXP.test(identInput.value))
 
 const hostValue = ref('')
+const tlsEnabled = ref(false)
 // Same rule as the backend's split_host_to_parts: host:port, an IPv6 literal
 // in brackets, port 1..65535.
 const isHostValid = computed(() => {
@@ -533,7 +540,10 @@ const saveServerConfig = async () => {
   // the update channel must not abort an authentication in progress.
   const before = props.config
   const serverChanged =
-    !before || (before.host ?? '') !== host || (before.ident ?? '') !== identInput.value
+    !before ||
+    (before.host ?? '') !== host ||
+    (before.tls === 'true') !== tlsEnabled.value ||
+    (before.ident ?? '') !== identInput.value
   const credentialsChanged =
     !before || (before.auth_enabled === 'true') !== credentials.enabled || credentialsDirty.value
 
@@ -544,6 +554,7 @@ const saveServerConfig = async () => {
     // the green toast over an unsaved config.
     const ok = await invoke<boolean>('update_server', {
       host,
+      tls: tlsEnabled.value,
       ident: identInput.value,
       theme,
       betaUpdates: betaUpdates.value,
@@ -615,6 +626,7 @@ const saveServerConfig = async () => {
 function seedFromPayload(payload: GlobalConfigServerPayload, force: boolean) {
   if (force) {
     hostValue.value = payload.host ?? ''
+    tlsEnabled.value = payload.tls === 'true'
     // Seed the backing ref directly, NOT through the identInput setter: the
     // setter strips dashes/non-digits, so a non-conforming persisted ident
     // would be silently rewritten here and the next Save would persist the
