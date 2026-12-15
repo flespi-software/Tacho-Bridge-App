@@ -36,8 +36,8 @@ mod types;
 
 // Re-exported for the rest of the app: these are the only entry points.
 pub use cache::{
-    debug_log_until, find_card_number_by_iccid, get_card_config_from_cache, get_from_cache,
-    saved_credentials, server_uses_tls, CacheSection,
+    current_server_uses_tls, debug_log_until, find_card_number_by_iccid,
+    get_card_config_from_cache, get_from_cache, saved_credentials, server_uses_tls, CacheSection,
 };
 pub use cards::{
     emit_all_card_configs, mutate_card_config, record_auth_result_detached, CardMutation,
@@ -117,6 +117,7 @@ pub async fn update_server(
     auto_install_updates: bool,
 ) -> bool {
     let old_host = get_from_cache(CacheSection::Server, "host");
+    let old_tls = current_server_uses_tls();
     let old_ident = get_from_cache(CacheSection::Ident, "ident");
     let old_beta = get_from_cache(CacheSection::Updates, "beta_updates");
     let old_auto_install = get_from_cache(CacheSection::Updates, "auto_install_updates");
@@ -186,11 +187,15 @@ pub async fn update_server(
             log::error!("Failed to emit global-config-server after update: {}", e);
         }
 
-        // The rack card session loops resolve the broker host once at start;
-        // reader-backed cards migrate via manual_sync_cards, the racks need an
-        // explicit restart of their sessions.
+        // The rack card session loops build their MQTT client (host, and TLS
+        // or plain TCP) once at start; reader-backed cards migrate via
+        // manual_sync_cards, the racks need an explicit restart of their
+        // sessions. A TLS switch alone changes the transport too: without the
+        // restart the rack cards keep dialling with the old one forever.
         if old_host.trim() != host.trim() {
             crate::com_port::restart_rack_links("server_host_changed");
+        } else if old_tls != current_server_uses_tls() {
+            crate::com_port::restart_rack_links("server_tls_changed");
         }
 
         // Channel switched → re-check against the newly selected endpoint.

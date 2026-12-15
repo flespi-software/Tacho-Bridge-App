@@ -12,7 +12,9 @@ use std::sync::Mutex;
 // ───── External Crates ─────
 
 // ───── Local Modules ─────
-use super::types::{AppearanceConfig, CardConfig, ConfigurationFile, ServerConfig, SyncState};
+use super::types::{
+    split_host_to_parts, AppearanceConfig, CardConfig, ConfigurationFile, ServerConfig, SyncState,
+};
 
 /// In-memory copy of config.yaml, refreshed after every save.
 #[derive(Default, Debug)]
@@ -188,6 +190,14 @@ const MQTT_TLS_PORT: u16 = 8883;
 pub fn server_uses_tls(port: u16) -> bool {
     let saved = cache_guard().server.as_ref().and_then(|server| server.tls);
     saved.unwrap_or(port == MQTT_TLS_PORT)
+}
+
+/// Whether the connections to the saved server use TLS, as they are built:
+/// `server_uses_tls` for the port of the cached host, `false` when the host
+/// does not parse (no connection is built from it then).
+pub fn current_server_uses_tls() -> bool {
+    let host = get_from_cache(CacheSection::Server, "host");
+    split_host_to_parts(&host).is_ok_and(|(_, port)| server_uses_tls(port))
 }
 
 /// The credentials saved in the config, when a username is set. The switch
