@@ -33,13 +33,11 @@ struct Progress {
 
 #[tauri::command]
 pub fn get_shutdown_state() -> Option<ShutdownState> {
-    crate::lock(&STATE)
-        .as_ref()
-        .map(|progress| {
-            let mut state = progress.state.clone();
-            state.elapsed_ms = progress.started.elapsed().as_millis() as u64;
-            state
-        })
+    crate::lock(&STATE).as_ref().map(|progress| {
+        let mut state = progress.state.clone();
+        state.elapsed_ms = progress.started.elapsed().as_millis() as u64;
+        state
+    })
 }
 
 fn emit_state() {
@@ -51,9 +49,7 @@ fn emit_state() {
 }
 
 pub fn set_phase(phase: Phase) {
-    if let Some(progress) = crate::lock(&STATE)
-        .as_mut()
-    {
+    if let Some(progress) = crate::lock(&STATE).as_mut() {
         progress.state.phase = phase;
     }
     emit_state();
@@ -61,8 +57,7 @@ pub fn set_phase(phase: Phase) {
 
 /// True from the start of `prepare` until the exit or `reset_after_failed_update`.
 pub fn in_progress() -> bool {
-    crate::lock(&STATE)
-        .is_some()
+    crate::lock(&STATE).is_some()
 }
 
 pub fn is_prepared() -> bool {

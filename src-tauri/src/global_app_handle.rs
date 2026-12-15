@@ -100,9 +100,7 @@ pub fn card_emit_event(
     // Emitted under the lock: a replay must not land an older state after this one.
     // The problem is read under it too, so a concurrent `set_card_problem` is never undone.
     let mut readers = crate::lock(&READER_STATES);
-    let problem = crate::lock(&CARD_PROBLEMS)
-        .get(&card_number)
-        .cloned();
+    let problem = crate::lock(&CARD_PROBLEMS).get(&card_number).cloned();
     let payload = TachoState {
         iccid,
         reader_name,

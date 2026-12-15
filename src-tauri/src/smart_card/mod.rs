@@ -100,7 +100,6 @@ impl ProcessingCard {
 pub static TASK_POOL: LazyLock<Arc<Mutex<Vec<ProcessingCard>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(Vec::new())));
 
-
 /// Manually syncs the cards, from the frontend or from anywhere in the
 /// backend.
 ///

@@ -22,8 +22,8 @@ use super::card::ManagedCard;
 use super::monitor::request_rescan;
 use super::protocol::{parse_atr_and_get_protocol, resolve_t_protocol, AtrProtocol};
 use super::reader_io::reader_io_in_flight;
-use crate::lock;
 use super::{ProcessingCard, TASK_POOL};
+use crate::lock;
 
 /// Serializes whole reader-sweep passes. Two callers run `process_reader_states`
 /// against the same physical readers: the `sc_monitor` thread and the
