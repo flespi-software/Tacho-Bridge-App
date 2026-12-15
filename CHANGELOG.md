@@ -359,3 +359,9 @@ All notable changes to this project will be documented in this file.
 
 - refactoring.
 - Added a warning when the server certificate fails TLS verification (expired, issued for another name, untrusted): the reason is shown in a window and written to the log, and a TLS connection is never silently replaced by an unencrypted one.
+
+### [0.8.4-beta.5] - 2026-12-15
+
+🆕 Features / Improvements
+
+- TLS failure advice by failure kind, TLS hint in the server refusal.
