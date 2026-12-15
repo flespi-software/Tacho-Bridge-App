@@ -2,6 +2,7 @@
 //! card sessions, the app connection, the rack card sessions), and the
 //! one-line reporting of their connection failures.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -110,10 +111,17 @@ pub(crate) fn report_app_refused(log_header: &str, kind: &str) {
     let ident = get_from_cache(CacheSection::Ident, "ident");
     // Once per refusal, not per retry: the attempts repeat every few seconds.
     if crate::global_app_handle::app_refused(app_refused_message(&ident, enabled)) {
+        // A TLS port closes a plain connection the same way, before any CONNACK.
+        let tls_hint = if crate::config::current_server_uses_tls() {
+            ""
+        } else {
+            ", or TLS is enabled for the server port while it is off in Settings"
+        };
         log::warn!(
-            "{} [CONN] status=refused_by_server kind={} hint=\"no device of the 'Tacho Bridge App' type with this ident on the server, or the credentials are not accepted\"",
+            "{} [CONN] status=refused_by_server kind={} hint=\"no device of the 'Tacho Bridge App' type with this ident on the server, or the credentials are not accepted{}\"",
             log_header,
-            kind
+            kind,
+            tls_hint
         );
     }
 }
@@ -250,6 +258,11 @@ fn tls_transport() -> rumqttc::Transport {
         .clone()
 }
 
+/// Set when the system gave no usable root certificate: every handshake then
+/// fails as an unknown issuer, which is this computer's problem, not the
+/// server's (see `tls_failure`).
+static NO_SYSTEM_ROOTS: AtomicBool = AtomicBool::new(false);
+
 /// Most unreadable system certificates logged one by one; the rest are counted.
 const ROOT_ERRORS_LOGGED: usize = 5;
 
@@ -266,6 +279,7 @@ fn system_root_certificates() -> rustls::RootCertStore {
     let mut roots = rustls::RootCertStore::empty();
     let (added, ignored) = roots.add_parsable_certificates(loaded.certs);
     if roots.is_empty() {
+        NO_SYSTEM_ROOTS.store(true, Ordering::Relaxed);
         log::error!(
             "[CONN] phase=tls_setup status=no_root_certificates load_errors={} unparsable={} hint=\"no server certificate can be verified: TLS connections will fail\"",
             loaded.errors.len(),
@@ -289,7 +303,22 @@ struct TlsFailureCause {
     kind: &'static str,
     /// What failed, as one sentence for the user.
     reason: String,
+    /// What the user can do about it, as one sentence.
+    advice: &'static str,
 }
+
+/// A refused certificate is never a reason to switch TLS off: it is what a
+/// server standing in for the real one looks like, and without TLS the
+/// credentials and the card exchange would go to it in clear text.
+const ADVICE_CERTIFICATE: &str =
+    "Check the server address in Settings. If it is correct, the certificate has to be fixed on the server: contact its administrator.";
+const ADVICE_CLOCK: &str =
+    "Check the date and time of this computer. If they are correct, the certificate has to be renewed on the server.";
+/// The one failure switching TLS off answers: no TLS on the server port.
+const ADVICE_HANDSHAKE: &str =
+    "If TLS is not enabled for this server port, switch TLS off in Settings.";
+const ADVICE_NO_ROOTS: &str =
+    "Check the certificate store of the operating system: without trusted root certificates no server can be verified.";
 
 /// The rustls error of a failed TLS handshake, if any. `ConnectionError::Tls`
 /// comes from the handshake only (rumqttc's `tls_connect`), so a link lost
@@ -305,6 +334,11 @@ fn rustls_error(e: &ConnectionError) -> Option<&rustls::Error> {
 
 /// Classifies a TLS failure of a connection attempt; `None` for anything else.
 fn tls_failure(e: &ConnectionError) -> Option<TlsFailureCause> {
+    tls_failure_with(e, NO_SYSTEM_ROOTS.load(Ordering::Relaxed))
+}
+
+/// `tls_failure` for a given state of the system root certificates.
+fn tls_failure_with(e: &ConnectionError, no_system_roots: bool) -> Option<TlsFailureCause> {
     use rustls::CertificateError as C;
 
     let date = |time: &rustls::pki_types::UnixTime| {
@@ -314,7 +348,13 @@ fn tls_failure(e: &ConnectionError) -> Option<TlsFailureCause> {
             .map(|t| t.format("%Y-%m-%d").to_string())
             .unwrap_or_else(|| "?".to_string())
     };
-    let failure = |kind, reason: String| Some(TlsFailureCause { kind, reason });
+    let failure = |kind, reason: String, advice| {
+        Some(TlsFailureCause {
+            kind,
+            reason,
+            advice,
+        })
+    };
 
     let certificate = match rustls_error(e)? {
         rustls::Error::InvalidCertificate(certificate) => certificate,
@@ -322,6 +362,7 @@ fn tls_failure(e: &ConnectionError) -> Option<TlsFailureCause> {
             return failure(
                 "tls_handshake_failed",
                 format!("The TLS handshake with the server failed: {}.", other),
+                ADVICE_HANDSHAKE,
             )
         }
     };
@@ -329,20 +370,23 @@ fn tls_failure(e: &ConnectionError) -> Option<TlsFailureCause> {
         C::Expired => failure(
             "tls_certificate_expired",
             "The server certificate has expired.".to_string(),
+            ADVICE_CLOCK,
         ),
         C::ExpiredContext { not_after, .. } => failure(
             "tls_certificate_expired",
             format!("The server certificate expired on {}.", date(not_after)),
+            ADVICE_CLOCK,
         ),
         C::NotValidYet | C::NotValidYetContext { .. } => failure(
             "tls_certificate_not_yet_valid",
-            "The server certificate is not valid yet: check the date and time of this computer."
-                .to_string(),
+            "The server certificate is not valid yet.".to_string(),
+            ADVICE_CLOCK,
         ),
         C::NotValidForName => failure(
             "tls_certificate_name_mismatch",
             "The server certificate is issued for another name than the server address."
                 .to_string(),
+            ADVICE_CERTIFICATE,
         ),
         C::NotValidForNameContext {
             expected,
@@ -354,18 +398,28 @@ fn tls_failure(e: &ConnectionError) -> Option<TlsFailureCause> {
                 expected.to_str(),
                 presented_names(presented)
             ),
+            ADVICE_CERTIFICATE,
+        ),
+        // With no root certificate at all every issuer is unknown.
+        C::UnknownIssuer if no_system_roots => failure(
+            "tls_no_root_certificates",
+            "This computer has no trusted root certificates, so the server certificate cannot be verified.".to_string(),
+            ADVICE_NO_ROOTS,
         ),
         C::UnknownIssuer => failure(
             "tls_certificate_untrusted",
             "The server certificate is not issued by a trusted certificate authority (self-signed or unknown issuer).".to_string(),
+            ADVICE_CERTIFICATE,
         ),
         C::Revoked => failure(
             "tls_certificate_revoked",
             "The server certificate has been revoked.".to_string(),
+            ADVICE_CERTIFICATE,
         ),
         other => failure(
             "tls_certificate_invalid",
             format!("The server certificate is invalid ({:?}).", other),
+            ADVICE_CERTIFICATE,
         ),
     }
 }
@@ -410,16 +464,21 @@ fn presented_names(presented: &[String]) -> String {
 /// connections are set up anew (`global_app_handle::tls_failed`).
 fn report_tls_failure(log_header: &str, failure: &TlsFailureCause, e: &ConnectionError) {
     let host = get_from_cache(CacheSection::Server, "host");
-    if !crate::global_app_handle::tls_failed(host.clone(), failure.reason.clone()) {
+    if !crate::global_app_handle::tls_failed(
+        host.clone(),
+        failure.reason.clone(),
+        failure.advice.to_string(),
+    ) {
         return;
     }
     log::error!(
-        "{} [CONN] status=tls_failed kind={} host={} reason=\"{}\" err={:?} hint=\"no connection to the server is possible with TLS; further work is only possible unencrypted: switch TLS off in Settings\"",
+        "{} [CONN] status=tls_failed kind={} host={} reason=\"{}\" err={:?} hint=\"{}\"",
         log_header,
         failure.kind,
         host,
         failure.reason,
-        e
+        e,
+        failure.advice
     );
 }
 
@@ -568,8 +627,9 @@ mod tests {
 
     #[test]
     fn untrusted_issuer_and_other_handshake_failures_are_tls_failures() {
-        let untrusted = tls_failure(&certificate_error(CertificateError::UnknownIssuer))
-            .expect("a TLS failure");
+        let untrusted =
+            tls_failure_with(&certificate_error(CertificateError::UnknownIssuer), false)
+                .expect("a TLS failure");
         assert_eq!(untrusted.kind, "tls_certificate_untrusted");
 
         let handshake = tls_failure(&ConnectionError::Tls(TlsError::TLS(
@@ -577,6 +637,39 @@ mod tests {
         )))
         .expect("a TLS failure");
         assert_eq!(handshake.kind, "tls_handshake_failed");
+    }
+
+    #[test]
+    fn only_a_failed_handshake_advises_switching_tls_off() {
+        let advice = |error: rustls::Error| {
+            tls_failure_with(&handshake_error(error), false)
+                .expect("a TLS failure")
+                .advice
+        };
+        assert!(advice(rustls::Error::HandshakeNotComplete).contains("switch TLS off"));
+        for certificate in [
+            CertificateError::Expired,
+            CertificateError::NotValidYet,
+            CertificateError::NotValidForName,
+            CertificateError::UnknownIssuer,
+            CertificateError::Revoked,
+            CertificateError::BadSignature,
+        ] {
+            let advice = advice(rustls::Error::InvalidCertificate(certificate));
+            assert!(!advice.contains("TLS off"), "{advice}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_issuer_without_system_roots_blames_this_computer() {
+        let e = certificate_error(CertificateError::UnknownIssuer);
+        let failure = tls_failure_with(&e, true).expect("a TLS failure");
+        assert_eq!(failure.kind, "tls_no_root_certificates");
+        assert_eq!(failure.advice, ADVICE_NO_ROOTS);
+        // Any other certificate failure is still the server's.
+        let expired = tls_failure_with(&certificate_error(CertificateError::Expired), true)
+            .expect("a TLS failure");
+        assert_eq!(expired.kind, "tls_certificate_expired");
     }
 
     #[test]

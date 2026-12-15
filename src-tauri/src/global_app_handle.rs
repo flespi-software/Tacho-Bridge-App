@@ -249,11 +249,13 @@ pub fn app_refused(message: String) -> bool {
 }
 
 /// A TLS connection the server's certificate (or handshake) refused: the
-/// address it was refused on and why, as a sentence for the user.
+/// address it was refused on, why, and what to do about it, as sentences for
+/// the user.
 #[derive(Clone, PartialEq, Serialize)]
 pub struct TlsFailure {
     pub host: String,
     pub reason: String,
+    pub advice: String,
 }
 
 // The TLS failure the window shows; `None` while there is none. Cached like
@@ -263,9 +265,13 @@ static TLS_FAILURE: Mutex<Option<TlsFailure>> = Mutex::new(None);
 
 /// Tells the frontend that TLS connections to the server fail, and why.
 /// Returns false when it is told so already.
-pub fn tls_failed(host: String, reason: String) -> bool {
+pub fn tls_failed(host: String, reason: String, advice: String) -> bool {
     let _order = crate::lock(&APP_STATUS_ORDER);
-    let failure = TlsFailure { host, reason };
+    let failure = TlsFailure {
+        host,
+        reason,
+        advice,
+    };
     let mut current = crate::lock(&TLS_FAILURE);
     if current.as_ref() == Some(&failure) {
         return false;

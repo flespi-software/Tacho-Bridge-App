@@ -196,6 +196,11 @@ function escapeHtml(text: string): string {
 /// layout needs markup, and the ident is the only value in it (escaped).
 function appRefusedHtml(): string {
   const ident = escapeHtml(serverIdent.value)
+  // A TLS port closes a plain connection the same way a refusal looks.
+  const tlsNote =
+    serverConfig.value?.tls === 'true'
+      ? ''
+      : '<div class="tba-refused__note">Note: if TLS is enabled for the server port (the flespi channel TLS option), switch TLS on in Settings.</div>'
   return [
     `<div class="tba-refused__title">The server doesn't know this application (ident ${ident})</div>`,
     '<ul class="tba-refused__list">',
@@ -203,6 +208,7 @@ function appRefusedHtml(): string {
     '<li><b>Device already exists:</b> enter its ident in Settings.</li>',
     '</ul>',
     '<div class="tba-refused__note">Note: if the channel requires authentication, check the username and password in Settings.</div>',
+    tlsNote,
   ].join('')
 }
 
@@ -233,11 +239,16 @@ function handleAppRefused(raw: unknown): void {
 interface TlsFailure {
   host: string
   reason: string
+  advice: string
 }
 
 function isTlsFailure(raw: unknown): raw is TlsFailure {
   const value = raw as Partial<TlsFailure> | null
-  return typeof value?.host === 'string' && typeof value?.reason === 'string'
+  return (
+    typeof value?.host === 'string' &&
+    typeof value?.reason === 'string' &&
+    typeof value?.advice === 'string'
+  )
 }
 
 // TLS is on and the server certificate does not pass verification (expired,
@@ -255,7 +266,7 @@ function handleTlsFailure(raw: unknown): void {
       '<div class="tba-refused__title">Secure (TLS) connection to the server failed</div>',
       `<div class="tba-refused__note">${escapeHtml(raw.reason)}</div>`,
       `<div class="tba-refused__note">Server: ${escapeHtml(raw.host)}</div>`,
-      '<div class="tba-refused__note">The connection is not possible with TLS. Further work is only possible unencrypted: switch TLS off in Settings.</div>',
+      `<div class="tba-refused__note">${escapeHtml(raw.advice)}</div>`,
     ].join(''),
     html: true,
     icon: 'mdi-alert',
