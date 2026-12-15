@@ -347,3 +347,15 @@ All notable changes to this project will be documented in this file.
 
 - Added a TLS switch to the server settings: TLS can be used on any server port, not only on 8883.
 - Added a warning that changing the TLS switch re-establishes the server connections, with a 'don't show this again' option.
+
+### [0.8.4-beta.4] - 2026-12-15
+
+🛠 Fixes
+
+- Fixed rack cards staying offline after the TLS switch was changed without changing the server address: their connections are now re-established too.
+- Fixed a server address change sent by the server turning TLS off on configurations saved before the TLS switch existed.
+
+🆕 Features / Improvements
+
+- refactoring.
+- Added a warning when the server certificate fails TLS verification (expired, issued for another name, untrusted): the reason is shown in a window and written to the log, and a TLS connection is never silently replaced by an unencrypted one.
