@@ -15,7 +15,9 @@ use std::path::Path;
 use tauri::Emitter;
 
 // ───── Local Modules ─────
-use super::cache::{current_server_uses_tls, get_from_cache, load_config_to_cache, CacheSection};
+use super::cache::{
+    current_server_uses_tls, get_from_cache, load_config_to_cache, tls_in_effect, CacheSection,
+};
 use super::store::{config_write_guard, get_config_path, load_config, save_config};
 use super::types::{
     dark_theme_from_label, is_valid_ident, split_host_to_parts, AppearanceConfig, ServerConfig,
@@ -150,18 +152,34 @@ pub fn set_server_credentials(
 pub fn set_server_host(host: &str) -> Result<(), String> {
     let _guard = config_write_guard();
     let config_path = get_config_path().map_err(|e| e.to_string())?;
-    let mut config = load_config(&config_path).map_err(|e| e.to_string())?;
+    set_server_host_at(&config_path, host)
+}
+
+/// `set_server_host` on the config at `config_path`; the caller holds the
+/// config write lock.
+fn set_server_host_at(config_path: &Path, host: &str) -> Result<(), String> {
+    let mut config = load_config(config_path).map_err(|e| e.to_string())?;
     let server = config
         .server
         .as_mut()
         .ok_or_else(|| "server address is not configured".to_string())?;
     let changed = server.host.trim() != host.trim();
+    if changed && server.tls.is_none() {
+        // A config with no saved TLS choice (older than the switch) gets TLS
+        // by the port rule. Pin the choice in effect before the address moves:
+        // a new port pushed by the server must not quietly switch an encrypted
+        // installation to plain TCP, credentials included. Only the user
+        // changes it, in Settings.
+        if let Ok((_, port)) = split_host_to_parts(&server.host) {
+            server.tls = Some(tls_in_effect(None, port));
+        }
+    }
     server.host = host.to_string();
     if changed {
         // The synchronization state belongs to the server it was obtained from.
         config.sync = None;
     }
-    save_config(&config_path, &config).map_err(|e| e.to_string())?;
+    save_config(config_path, &config).map_err(|e| e.to_string())?;
     load_config_to_cache(&config).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -285,6 +303,51 @@ mod tests {
         synced();
         save("other.example.com:8883", "TBA0000000000001");
         assert!(load_config(&path).expect("load").sync.is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_server_host_pins_the_tls_in_effect_of_a_config_without_a_choice() {
+        let dir = unique_tmp_dir("tls_pinned");
+        let path = dir.join("config.yaml");
+        let tls_after = |old_host: &str, tls: Option<bool>, new_host: &str| {
+            let mut cfg = sample_config();
+            if let Some(server) = cfg.server.as_mut() {
+                server.host = old_host.to_string();
+                server.tls = tls;
+            }
+            save_config(&path, &cfg).expect("save");
+            set_server_host_at(&path, new_host).expect("set server host");
+            let server = load_config(&path).expect("load").server.expect("server");
+            assert_eq!(server.host, new_host);
+            server.tls
+        };
+
+        // No saved choice: the port rule's answer for the old address stays,
+        // whatever port the new one has.
+        assert_eq!(
+            tls_after("mqtt.example.com:8883", None, "other.example.com:1883"),
+            Some(true)
+        );
+        assert_eq!(
+            tls_after("mqtt.example.com:1883", None, "other.example.com:8883"),
+            Some(false)
+        );
+        // A saved choice is the user's: left as it is.
+        assert_eq!(
+            tls_after(
+                "mqtt.example.com:8883",
+                Some(false),
+                "other.example.com:8883"
+            ),
+            Some(false)
+        );
+        // The same address again changes nothing, the file included.
+        assert_eq!(
+            tls_after("mqtt.example.com:8883", None, "mqtt.example.com:8883"),
+            None
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

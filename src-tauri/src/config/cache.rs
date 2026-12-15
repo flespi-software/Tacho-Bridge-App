@@ -189,6 +189,11 @@ const MQTT_TLS_PORT: u16 = 8883;
 /// for a config without one.
 pub fn server_uses_tls(port: u16) -> bool {
     let saved = cache_guard().server.as_ref().and_then(|server| server.tls);
+    tls_in_effect(saved, port)
+}
+
+/// The TLS rule itself: the saved switch, else TLS on the standard port only.
+pub(super) fn tls_in_effect(saved: Option<bool>, port: u16) -> bool {
     saved.unwrap_or(port == MQTT_TLS_PORT)
 }
 
