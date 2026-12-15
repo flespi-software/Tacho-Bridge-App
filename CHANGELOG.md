@@ -340,3 +340,10 @@ All notable changes to this project will be documented in this file.
 🛠 Fixes
 
 - Fixed a lowercase ICCID leaving its card unserved, rack link reports lost after a superseded card set, a lost 'not served' mark and a rack restart on a whitespace-only server change; one bounded publish and one poison-tolerant lock helper instead of their copies.
+
+### [0.8.4-beta.3] - 2026-12-15
+
+🆕 Features / Improvements
+
+- Added a TLS switch to the server settings: TLS can be used on any server port, not only on 8883.
+- Added a warning that changing the TLS switch re-establishes the server connections, with a 'don't show this again' option.
