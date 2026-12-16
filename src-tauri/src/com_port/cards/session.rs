@@ -106,6 +106,17 @@ fn spawn_serial_worker(
                     connection,
                 } => (topic, payload, connection),
             };
+            // The MQTT session it arrived on is gone, and so is the server's
+            // authentication it belonged to: running it would only move the
+            // card on and hold the slot while the new session's requests wait.
+            if connection.load(Ordering::SeqCst) != arrived_on {
+                log::info!(
+                    "{} [MQTT] status=request_dropped reason=connection_replaced topic={}",
+                    log_header,
+                    topic
+                );
+                continue;
+            }
             // Activity marking happens inside, driven by the envelope's
             // `finish` flag rather than by the mere arrival of a command.
             in_flight.store(true, Ordering::SeqCst);
@@ -449,11 +460,15 @@ impl CardSession {
                 log::info!("{} [MQTT] status=served slot={}", log_header, self.slot);
             }
             Some(reason) => {
+                // A session that ended in the meantime (card pulled, moved or
+                // deleted) is aborted without a connection bump: its worker's
+                // queue closing is what tells the retry the session is gone.
+                let jobs = self.jobs.clone();
                 let retry_secs = self.status_answers.refused(
                     &self.mqtt_client,
                     &self.connection,
                     None,
-                    || true,
+                    move || !jobs.is_closed(),
                     log_header,
                 );
                 set_rack_card_problem(&self.iccid, Some(&reason));
