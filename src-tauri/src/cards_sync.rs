@@ -341,7 +341,7 @@ async fn process(client: &AsyncClient, log_header: &str, server: ServerCopy) {
         // A failure is logged inside; the next server copy decides again.
         // Either way an older conflict is superseded by this copy.
         Decision::Take => {
-            let _ = apply_server_copy(log_header, server, false).await;
+            let _ = apply_server_copy(log_header, server, false, Some(local_hash)).await;
             clear_conflict();
         }
         // The answer to the publish reports the outcome; a failed one does here.
@@ -385,11 +385,13 @@ async fn save_state(log_header: &str, server: &ServerCopy) {
 
 /// Replaces the local list by the server copy and brings the card sessions
 /// in line with it. A failure is logged; its text is for the user.
-/// `chosen`: the user asked for it in a conflict (see `replace_synced_cards`).
+/// `chosen`: the user asked for it in a conflict, `decided_on`: the local list
+/// an automatic replacement was decided on (see `replace_synced_cards`).
 async fn apply_server_copy(
     log_header: &str,
     server: ServerCopy,
     chosen: bool,
+    decided_on: Option<String>,
 ) -> Result<(), String> {
     let Some(cards) = server.cards else {
         // The server sends the cards when its hash differs from the reported
@@ -409,12 +411,23 @@ async fn apply_server_copy(
         partial: false,
     };
     let replaced = async_runtime::spawn_blocking(move || {
-        crate::config::replace_synced_cards(cards, state, chosen)
+        crate::config::replace_synced_cards(cards, state, chosen, decided_on.as_deref())
     })
     .await
     .unwrap_or_else(|e| Err(format!("blocking task failed: {e}")));
     let replaced = match replaced {
-        Ok(replaced) => replaced,
+        Ok(Some(replaced)) => replaced,
+        Ok(None) => {
+            // Changed on both sides: the local change goes to the server,
+            // which answers with its copy, and that answer is a conflict.
+            log::info!(
+                "{} [SYNC] status=take_skipped reason=local_list_changed rev={}",
+                log_header,
+                server.rev
+            );
+            on_local_change();
+            return Ok(());
+        }
         Err(e) => {
             log::error!("{} [SYNC] status=take_failed err={}", log_header, e);
             let message = format!("cannot replace the card list: {e}");
@@ -702,7 +715,7 @@ async fn resolve(choice: Choice, shown: Option<&(u64, String)>) -> Result<(), St
     }
     let server_rev = server.rev;
     let outcome = match choice {
-        Choice::Server => apply_server_copy("sync |", server, true).await,
+        Choice::Server => apply_server_copy("sync |", server, true, None).await,
         Choice::Local => {
             // Bound first: the guard must not live across the publish.
             let link = lock(&LINK).clone();

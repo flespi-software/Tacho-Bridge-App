@@ -99,14 +99,27 @@ pub struct CardChange {
 /// that stays keeps what this instance knows about it beyond the synchronized
 /// fields. Returns the numbers whose sessions the caller ends. Blocking disk
 /// I/O.
+///
+/// `decided_on` is the hash of the local list an automatic replacement was
+/// decided on. A list changed since (a card added or renamed meanwhile) is
+/// left alone and `None` returned: that change makes a conflict, which the
+/// push it queued brings up, and replacing the list here would drop it
+/// silently. A replacement the user chose (`None`) applies to whatever is there.
 pub fn replace_synced_cards(
     cards: SyncedCards,
     state: SyncState,
     chosen: bool,
-) -> Result<ReplacedCards, String> {
+    decided_on: Option<&str>,
+) -> Result<Option<ReplacedCards>, String> {
     let config_path = get_config_path().map_err(|e| e.to_string())?;
     let _guard = config_write_guard();
     let mut config = load_config(&config_path).map_err(|e| e.to_string())?;
+    if decided_on.is_some_and(|hash| synced_hash(&config) != hash) {
+        // The cache may be what lagged (a hand edit of the file): the next
+        // decision is made on the file.
+        load_config_to_cache(&config).map_err(|e| e.to_string())?;
+        return Ok(None);
+    }
 
     let mut backup_name = config_path
         .file_name()
@@ -134,7 +147,7 @@ pub fn replace_synced_cards(
         let card = config.cards.get(&number).cloned();
         emit_card_config_event("global-card-config-updated", number, card);
     }
-    Ok(replaced)
+    Ok(Some(replaced))
 }
 
 /// The in-memory part of `replace_synced_cards`. Also returns the numbers of
