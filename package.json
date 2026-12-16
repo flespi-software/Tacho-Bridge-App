@@ -42,6 +42,10 @@
     "vitest": "^5.1.2",
     "vue-tsc": "^3.4.0"
   },
+  "allowScripts": {
+    "@parcel/watcher": false,
+    "fsevents": false
+  },
   "engines": {
     "node": "^28 || ^26 || ^24 || ^22 || ^20 || ^18",
     "npm": ">= 6.13.4",
