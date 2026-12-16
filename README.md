@@ -18,7 +18,15 @@ You can always find the latest release here: [<kbd>↴ DOWNLOAD</kbd>](https://g
 
 ### Linux
 
-- **tba_x.x.x_amd64.AppImage** _(64-bit Linux machines)_
+- **tba_x.x.x_amd64.AppImage** _(64-bit x86 Linux machines)_
+- **tba_x.x.x_aarch64.AppImage** _(64-bit ARM Linux machines: Raspberry Pi 3/4/5 on a 64-bit OS such as Raspberry Pi OS Bookworm or Trixie, Ubuntu 22.04+ arm64)_
+
+The AppImages are built on Ubuntu 22.04 and need a distribution at least as
+new (glibc 2.35 or later). Running an AppImage needs FUSE 2 (`libfuse2`, named
+`libfuse2t64` on Debian 13 and Ubuntu 24.04). Card readers need `pcscd` and
+`libccid`, and a card rack needs the user in the `dialout` group. On a server
+without a desktop the application runs with `--headless`, see
+[Running without a window](#running-without-a-window-headless-mode).
 
 Once installed, the application keeps itself up to date — see [Auto-update](#versioning-releases--auto-update).
 
@@ -131,8 +139,9 @@ managed by hand:
 
 - **Every push bumps the version.** The first CI job increments the trailing
   number of the version (`0.8.0-alpha.7 → 0.8.0-alpha.8`, stable
-  `0.7.3 → 0.7.4`) across `package.json`, `src-tauri/tauri.conf.json`,
-  `src-tauri/Cargo.toml` and `src-tauri/Cargo.lock`, and pushes that change
+  `0.7.3 → 0.7.4`) across `package.json`, `package-lock.json`,
+  `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and
+  `src-tauri/Cargo.lock`, and pushes that change
   back to the branch as a bot commit (`ci: version X`). Only the channel word
   (`alpha`/`beta`/`rc`) and the `major.minor.patch` base are changed manually.
   After pushing, run `git pull` to pick up the bot commit. The one exception
@@ -178,7 +187,8 @@ The app updates itself using the official
    - **Windows** — the NSIS `-setup.exe` runs in passive (silent) mode;
    - **macOS** — the `.app` bundle is replaced from the signed
      `tba.app.tar.gz` (the DMG is only used for the first install);
-   - **Linux** — the AppImage file is swapped in place.
+   - **Linux** — the AppImage file of the running architecture (x86_64 or
+     aarch64) is swapped in place.
 
    Before restarting, the app releases the card-rack COM port so the new
    instance can take it over cleanly.
@@ -259,6 +269,7 @@ from a terminal.
 
 ```
 tacho-bridge-application --headless
+./tba_x.x.x_aarch64.AppImage --headless   # the same from an AppImage
 ```
 
 What to know:

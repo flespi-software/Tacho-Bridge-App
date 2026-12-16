@@ -1,4 +1,4 @@
-name: Build TBA (Windows amd64 + Ubuntu 22.04 amd64 + macOS universal)
+name: Build TBA (Windows amd64 + Ubuntu 22.04 amd64/arm64 + macOS universal)
 
 on:
   push:
@@ -15,7 +15,8 @@ concurrency:
 jobs:
   # On every branch push the last numeric segment of the app version is bumped
   # (0.8.0-alpha.7 -> 0.8.0-alpha.8; 0.7.3 -> 0.7.4) across package.json,
-  # tauri.conf.json, Cargo.toml and Cargo.lock, and committed back by the bot.
+  # package-lock.json, tauri.conf.json, Cargo.toml and Cargo.lock, and
+  # committed back by the bot.
   # The build jobs then check out that bump commit, so released binaries always
   # match the committed source. The bot push does not re-trigger the workflow
   # (pushes made with GITHUB_TOKEN never do). The channel word (alpha/beta/rc)
@@ -156,11 +157,24 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  ubuntu-2204-amd64:
-    name: Ubuntu 22.04 amd64 (AppImage)
-    runs-on: ubuntu-22.04
+  # One build per CPU architecture: 64-bit x86 PCs, and 64-bit ARM computers
+  # such as a Raspberry Pi 3/4/5 on a 64-bit OS. Each is built natively on a
+  # runner of its own architecture, so the steps are the same for both.
+  ubuntu-2204:
+    name: Ubuntu 22.04 ${{ matrix.arch }} (AppImage)
+    runs-on: ${{ matrix.runner }}
     needs: [version-bump]
     if: ${{ !cancelled() && (needs.version-bump.result == 'success' || needs.version-bump.result == 'skipped') }}
+    strategy:
+      # A failure on one architecture lets the other finish: its log and
+      # artifact still help. The release needs both either way.
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
     steps:
       - uses: actions/checkout@v5
         with:
@@ -262,10 +276,35 @@ jobs:
           npx tauri signer sign "$app"
           test -s "$app.sig"
 
+      # Starts the finished AppImage on this architecture: no reader or rack
+      # hardware here, so this is the only run the arm64 build gets before
+      # release. The backend alone (`--headless`, no display needed) must load
+      # its libraries and keep running until it is asked to stop. A fresh
+      # configuration has no server address, so nothing connects anywhere.
+      - name: Smoke-test the AppImage
+        working-directory: src-tauri/target/release/bundle/appimage
+        run: |
+          set -uo pipefail
+          app=$(ls *.AppImage)
+          status=0
+          timeout --kill-after=30 20 "./$app" --appimage-extract-and-run --headless || status=$?
+          log="$HOME/Documents/tba/log.txt"
+          # 124: still running when the timeout asked it to stop, as it should.
+          if [ "$status" -ne 124 ] || ! grep -q "\[HEADLESS\] status=started" "$log"; then
+            case "$status" in
+              124) echo "::error::$app ran, but its log has no start record" ;;
+              137) echo "::error::$app did not stop within 30 s of SIGTERM" ;;
+              *) echo "::error::$app exited with status $status within 20 s of its start" ;;
+            esac
+            cat "$log" /tmp/tba/log.txt 2>/dev/null || true
+            exit 1
+          fi
+          echo "$app started and stopped as expected"
+
       - name: Upload AppImage artifact
         uses: actions/upload-artifact@v6
         with:
-          name: tba-ubuntu-2204-amd64-appimage
+          name: tba-ubuntu-2204-${{ matrix.arch }}-appimage
           path: |
             src-tauri/target/release/bundle/appimage/*.AppImage
             src-tauri/target/release/bundle/appimage/*.AppImage.sig
@@ -274,12 +313,12 @@ jobs:
 
   release:
     name: Publish GitHub release (version from package.json)
-    needs: [version-bump, macos-universal, windows-amd64, ubuntu-2204-amd64]
+    needs: [version-bump, macos-universal, windows-amd64, ubuntu-2204]
     # PR builds are validation only — they must never publish anything.
     if: ${{ !cancelled() && github.event_name != 'pull_request'
         && needs.macos-universal.result == 'success'
         && needs.windows-amd64.result == 'success'
-        && needs.ubuntu-2204-amd64.result == 'success' }}
+        && needs.ubuntu-2204.result == 'success' }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -347,7 +386,9 @@ jobs:
             'darwin-x86_64': mac,
             'darwin-aarch64': mac,
             'windows-x86_64': entry(find(/-setup\.exe$/)),
-            'linux-x86_64': entry(find(/\.AppImage$/)),
+            // Two AppImages, told apart by the architecture in their names.
+            'linux-x86_64': entry(find(/_(amd64|x86_64)\.AppImage$/)),
+            'linux-aarch64': entry(find(/_(aarch64|arm64)\.AppImage$/)),
           };
           const manifest = { version, pub_date: new Date().toISOString(), platforms };
           fs.writeFileSync(path.join(dir, 'latest.json'), JSON.stringify(manifest, null, 2));
