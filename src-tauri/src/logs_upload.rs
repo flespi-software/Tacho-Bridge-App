@@ -391,13 +391,7 @@ fn line_timestamp(line: &str) -> Option<NaiveDateTime> {
 /// stream into it instead of handing over a fully-materialised slice — see
 /// `collect_zipped_logs`.
 fn start_zip() -> std::io::Result<zip::ZipWriter<std::io::Cursor<Vec<u8>>>> {
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    writer
-        .start_file("log.txt", options)
-        .map_err(std::io::Error::other)?;
-    Ok(writer)
+    crate::logger::start_log_zip(std::io::Cursor::new(Vec::new()))
 }
 
 /// Closes the entry and returns the finished archive bytes.

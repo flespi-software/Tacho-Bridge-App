@@ -12,7 +12,7 @@
 //! - `topics` — the wire contract: topics, request ids, replies, status answers
 //! - `card_session` — the per-card session task (`ensure_connection`)
 //! - `teardown` — ending sessions (`shutdown_connections`, `remove_connections*`)
-//! - `activity` — when a card last exchanged anything (auto-update gate)
+//! - `activity` — when a card last exchanged anything (update and reconnect gate)
 
 mod activity;
 mod card_session;
@@ -21,7 +21,7 @@ mod credentials;
 mod teardown;
 mod topics;
 
-pub use activity::{seconds_since_card_activity, touch_card_activity};
+pub use activity::{seconds_since_card_activity, touch_card_activity, wait_while, CARD_QUIET_SECS};
 pub(crate) use card_session::card_io;
 pub use card_session::ensure_connection;
 pub(crate) use client::{

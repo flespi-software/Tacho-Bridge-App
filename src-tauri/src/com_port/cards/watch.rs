@@ -12,7 +12,7 @@ use tauri::async_runtime::{self, JoinHandle};
 
 use crate::com_port::rack::{app_link_is, rack_topic};
 use crate::com_port::transport::{
-    execute_envelope, ms_field, normalize_hex, SerialEnvelope, SharedPort, SERIAL_MS_MIN,
+    bounded_ms, execute_envelope, ms_field, normalize_hex, SerialEnvelope, SharedPort,
     SERIAL_READ_DEADLINE, SERIAL_REPLY_TIMEOUT,
 };
 use crate::com_port::{lock, rack_port_is_live};
@@ -84,15 +84,10 @@ pub(in crate::com_port) fn start_rack_watch(
             return;
         }
     };
-    let ms = |key: &str| ms_field(&json, key);
-    let interval = Duration::from_millis(ms("interval_ms").unwrap_or(1000).max(SERIAL_MS_MIN));
-    let refresh = Duration::from_millis(ms("refresh_ms").unwrap_or(30_000).max(1000));
-    let idle = ms("idle_ms")
-        .map(|ms| Duration::from_millis(ms.max(SERIAL_MS_MIN)))
-        .unwrap_or(SERIAL_REPLY_TIMEOUT);
-    let deadline = ms("deadline_ms")
-        .map(|ms| Duration::from_millis(ms.max(SERIAL_MS_MIN)))
-        .unwrap_or(SERIAL_READ_DEADLINE);
+    let interval = bounded_ms(&json, "interval_ms", Duration::from_secs(1));
+    let refresh = Duration::from_millis(ms_field(&json, "refresh_ms").unwrap_or(30_000).max(1000));
+    let idle = bounded_ms(&json, "idle_ms", SERIAL_REPLY_TIMEOUT);
+    let deadline = bounded_ms(&json, "deadline_ms", SERIAL_READ_DEADLINE);
 
     let armed_port = serial_port.clone();
     let serial_port = serial_port.clone();

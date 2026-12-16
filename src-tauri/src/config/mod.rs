@@ -36,8 +36,9 @@ mod types;
 
 // Re-exported for the rest of the app: these are the only entry points.
 pub use cache::{
-    current_server_uses_tls, debug_log_until, find_card_number_by_iccid,
-    get_card_config_from_cache, get_from_cache, saved_credentials, server_uses_tls, CacheSection,
+    app_ident, auth_enabled, auto_install_updates, beta_updates, current_server_uses_tls,
+    debug_log_until, find_card_number_by_iccid, get_card_config_from_cache, saved_credentials,
+    server_host, server_uses_tls,
 };
 pub use cards::{
     emit_all_card_configs, mutate_card_config, record_auth_result_detached, CardMutation,
@@ -117,11 +118,12 @@ pub async fn update_server(
     beta_updates: bool,
     auto_install_updates: bool,
 ) -> bool {
-    let old_host = get_from_cache(CacheSection::Server, "host");
+    let old_host = server_host();
     let old_tls = current_server_uses_tls();
-    let old_ident = get_from_cache(CacheSection::Ident, "ident");
-    let old_beta = get_from_cache(CacheSection::Updates, "beta_updates");
-    let old_auto_install = get_from_cache(CacheSection::Updates, "auto_install_updates");
+    let old_ident = app_ident();
+    // The parameters shadow the accessors of the same names.
+    let old_beta = cache::beta_updates();
+    let old_auto_install = cache::auto_install_updates();
 
     let host_for_task = host.clone();
     let ident_for_task = ident.clone();
@@ -202,9 +204,8 @@ pub async fn update_server(
         // Channel switched → re-check against the newly selected endpoint.
         // Auto-install just enabled → check right away too, so the feature
         // acts within seconds instead of waiting for the next background tick.
-        let auto_install_enabled =
-            auto_install_updates && old_auto_install != auto_install_updates.to_string();
-        if old_beta != beta_updates.to_string() || auto_install_enabled {
+        let auto_install_enabled = auto_install_updates && !old_auto_install;
+        if old_beta != beta_updates || auto_install_enabled {
             let updater_app = app.clone();
             tauri::async_runtime::spawn(async move {
                 crate::updater::check_for_updates(updater_app).await;

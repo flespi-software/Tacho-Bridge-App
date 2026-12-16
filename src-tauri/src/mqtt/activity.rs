@@ -1,9 +1,15 @@
-//! When a card last exchanged anything: the auto-updater waits for the card
-//! traffic to go quiet before an install restarts the application.
+//! When a card last exchanged anything: an update install and a reconnect
+//! after a settings change wait for the card traffic to go quiet, so neither
+//! cuts a VU authentication mid-flight.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// Card silence that means no authentication is in flight. An active
+/// authentication is a continuous APDU flow with sub-minute gaps, so one
+/// silent minute means no session is in progress.
+pub const CARD_QUIET_SECS: u64 = 60;
 
 /// Sentinel for "no card exchange has happened in this process yet". Distinct
 /// from a real timestamp because the monotonic clock starts near 0: a plain 0
@@ -35,6 +41,25 @@ fn monotonic_now_secs() -> u64 {
 /// request that reaches a card (reader APDU bridge and rack serial bridge).
 pub fn touch_card_activity() {
     LAST_CARD_ACTIVITY_SECS.store(monotonic_now_secs(), Ordering::Relaxed);
+}
+
+/// Re-checks `busy` until it reports false or `max_wait` runs out, at least
+/// every 5 s and never past `max_wait`. True when it went quiet in time.
+pub async fn wait_while(mut busy: impl FnMut() -> bool, max_wait: Duration) -> bool {
+    let started = Instant::now();
+    loop {
+        if !busy() {
+            return true;
+        }
+        let waited = started.elapsed();
+        if waited >= max_wait {
+            return false;
+        }
+        let step = (max_wait - waited)
+            .min(Duration::from_secs(5))
+            .max(Duration::from_millis(100));
+        tokio::time::sleep(step).await;
+    }
 }
 
 /// Seconds since the last card exchange; a large value when none happened yet.

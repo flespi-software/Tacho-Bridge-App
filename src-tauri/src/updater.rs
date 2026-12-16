@@ -78,7 +78,7 @@ impl From<InstallError> for InstallRefusal {
 
 /// The update channel saved in the settings: `true` for pre-releases.
 fn saved_beta() -> bool {
-    crate::config::get_from_cache(crate::config::CacheSection::Updates, "beta_updates") == "true"
+    crate::config::beta_updates()
 }
 
 /// Backoff before retrying a failed install: 10 min, 20, 40, 80 …
@@ -284,9 +284,8 @@ const AUTO_TICK: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 const AUTO_CHECK_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// The card link must be this quiet before an unattended install may restart
-/// the app. An active authentication is a continuous APDU flow with sub-minute
-/// gaps, so one silent minute means no session is in progress.
-const AUTO_INSTALL_QUIET_SECS: u64 = 60;
+/// the app.
+const AUTO_INSTALL_QUIET_SECS: u64 = crate::mqtt::CARD_QUIET_SECS;
 
 /// Bound of one manifest request; a check runs at most twice this long.
 const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -310,10 +309,7 @@ pub async fn auto_update_loop(app: AppHandle) {
     loop {
         tokio::time::sleep(AUTO_TICK).await;
 
-        let enabled = crate::config::get_from_cache(
-            crate::config::CacheSection::Updates,
-            "auto_install_updates",
-        ) == "true";
+        let enabled = crate::config::auto_install_updates();
 
         // Look for a new version when the hourly budget allows. With
         // auto-install on, not while an installable update is waiting: it is
@@ -711,10 +707,7 @@ const QUIET_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(10 * 
 /// `refuse_while_card_active`, waiting up to `QUIET_WAIT_MAX` for the link to
 /// go quiet first.
 async fn wait_for_card_quiet(unattended: bool) -> Result<(), InstallError> {
-    let started = std::time::Instant::now();
-    while card_link_busy(unattended) && started.elapsed() < QUIET_WAIT_MAX {
-        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-    }
+    crate::mqtt::wait_while(|| card_link_busy(unattended), QUIET_WAIT_MAX).await;
     refuse_while_card_active(unattended)
 }
 

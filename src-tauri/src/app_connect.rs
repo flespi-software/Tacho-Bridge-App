@@ -16,7 +16,7 @@ use tauri::async_runtime::{self, JoinHandle};
 
 // ───── Local Modules ─────
 use crate::backoff::LinkState;
-use crate::config::{get_from_cache, split_host_to_parts, CacheSection};
+use crate::config::split_host_to_parts;
 use crate::global_app_handle::app_emit_event;
 use crate::smart_card::{ProcessingCard, TASK_POOL};
 
@@ -76,7 +76,7 @@ pub async fn app_connection() {
     crate::global_app_handle::tls_failure_over();
 
     // Getting server data from the cache
-    let full_host = get_from_cache(CacheSection::Server, "host");
+    let full_host = crate::config::server_host();
     let (host, port) = match split_host_to_parts(&full_host) {
         Ok((host, port)) => {
             log::debug!(
@@ -95,7 +95,7 @@ pub async fn app_connection() {
         }
     };
     // Getting ident from the cache
-    let client_id = get_from_cache(CacheSection::Ident, "ident");
+    let client_id = crate::config::app_ident();
 
     if client_id.is_empty() {
         log::warn!("[CONN] phase=config status=failed reason=empty_client_id");

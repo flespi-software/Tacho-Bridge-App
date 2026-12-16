@@ -29,10 +29,11 @@ const POLL_DEADLINE_DEFAULT: Duration = Duration::from_secs(5);
 /// abort — `spawn_blocking` closures cannot be cancelled.
 pub(in crate::com_port) const SERIAL_MS_MAX: u64 = 300_000;
 
-/// Lower bound for server-supplied *interval* fields (`interval_ms` of the
-/// watch and of a poll spec). Without a floor, `interval_ms: 0` turns the
-/// watch/poll loop into a busy loop that hammers the wire and monopolises the
-/// port lock, starving every card session behind it.
+/// Lower bound for server-supplied timing fields (see `bounded_ms`). Without
+/// a floor, `interval_ms: 0` turns the watch/poll loop into a busy loop that
+/// hammers the wire and monopolises the port lock, starving every card session
+/// behind it. A zero silence bound ends every read on its first chunk, and a
+/// zero deadline writes a command whose reply is never read.
 pub(in crate::com_port) const SERIAL_MS_MIN: u64 = 20;
 
 /// Server-scripted poll loop of one envelope: after the command is accepted, keep sending
@@ -92,6 +93,18 @@ pub(in crate::com_port) fn ms_field(json: &serde_json::Value, key: &str) -> Opti
         .map(|v| v.min(SERIAL_MS_MAX))
 }
 
+/// A server-supplied timing field bounded to `SERIAL_MS_MIN..=SERIAL_MS_MAX`,
+/// `default` when absent.
+pub(in crate::com_port) fn bounded_ms(
+    json: &serde_json::Value,
+    key: &str,
+    default: Duration,
+) -> Duration {
+    ms_field(json, key)
+        .map(|ms| Duration::from_millis(ms.max(SERIAL_MS_MIN)))
+        .unwrap_or(default)
+}
+
 /// The envelope fields around its command `cmd`, each validated and bounded.
 fn parse_envelope_fields(
     json: &serde_json::Value,
@@ -108,14 +121,8 @@ fn parse_envelope_fields(
     Ok(SerialEnvelope {
         cmd_hex: normalize_hex(cmd)?,
         expect_hex,
-        // Floored: a zero silence bound ends the read on the first chunk, and
-        // a zero deadline writes a command whose reply is never read.
-        idle: ms_field(json, "idle_ms")
-            .map(|ms| Duration::from_millis(ms.max(SERIAL_MS_MIN)))
-            .unwrap_or(SERIAL_REPLY_TIMEOUT),
-        deadline: ms_field(json, "deadline_ms")
-            .map(|ms| Duration::from_millis(ms.max(SERIAL_MS_MIN)))
-            .unwrap_or(SERIAL_READ_DEADLINE),
+        idle: bounded_ms(json, "idle_ms", SERIAL_REPLY_TIMEOUT),
+        deadline: bounded_ms(json, "deadline_ms", SERIAL_READ_DEADLINE),
         poll,
         finish: json.get("finish").and_then(|v| v.as_bool()),
     })
@@ -134,9 +141,7 @@ fn parse_poll_spec(p: &serde_json::Value) -> Result<PollSpec, &'static str> {
     Ok(PollSpec {
         cmd_hex: normalize_hex(poll_cmd)?,
         while_hex: normalize_hex(poll_while)?,
-        interval: ms_field(p, "interval_ms")
-            .map(|v| Duration::from_millis(v.max(SERIAL_MS_MIN)))
-            .unwrap_or(POLL_INTERVAL_DEFAULT),
+        interval: bounded_ms(p, "interval_ms", POLL_INTERVAL_DEFAULT),
         deadline: ms_field(p, "deadline_ms")
             .map(Duration::from_millis)
             .unwrap_or(POLL_DEADLINE_DEFAULT),

@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use crate::com_port::transport::{
-    normalize_hex, PollSpec, ReplyComplete, SerialEnvelope, ShutdownCommand, SERIAL_MS_MAX,
+    bounded_ms, normalize_hex, PollSpec, ReplyComplete, SerialEnvelope, ShutdownCommand,
     SERIAL_MS_MIN,
 };
 
@@ -160,8 +160,7 @@ fn number(json: &serde_json::Value, key: &str) -> Option<u64> {
 /// end every read on its first chunk, a zero deadline would expire every
 /// exchange before its command is written.
 fn millis(json: &serde_json::Value, key: &str, default: u64) -> Duration {
-    let ms = number(json, key).unwrap_or(default);
-    Duration::from_millis(ms.clamp(SERIAL_MS_MIN, SERIAL_MS_MAX))
+    bounded_ms(json, key, Duration::from_millis(default.max(SERIAL_MS_MIN)))
 }
 
 /// The values of one status class, empty when the profile lists none.

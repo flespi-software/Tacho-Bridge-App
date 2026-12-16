@@ -339,6 +339,17 @@ pub async fn shutdown() {
     await_ports_closed(ports).await;
 }
 
+/// Waits, up to `timeout`, until the caller's references are the only ones
+/// left to each of `ports`: the stopped tasks have dropped their clones.
+async fn await_sole_reference(ports: &[&SharedPort], timeout: std::time::Duration) {
+    let deadline = std::time::Instant::now() + timeout;
+    while ports.iter().any(|port| Arc::strong_count(port) > 1)
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(PORT_RELEASE_POLL).await;
+    }
+}
+
 /// How long the exit waits for the stopped rack tasks to drop their serial
 /// port clones. A read in flight notices the stop within one read slice, so
 /// this is an upper bound for a driver that does not return in time.
@@ -351,12 +362,11 @@ const EXIT_PORT_RELEASE_TIMEOUT: std::time::Duration = std::time::Duration::from
 /// relaunched instance then gets "Access is denied" until the rack is
 /// replugged.
 async fn await_ports_closed(ports: Vec<(String, SharedPort)>) {
-    let deadline = std::time::Instant::now() + EXIT_PORT_RELEASE_TIMEOUT;
-    while ports.iter().any(|(_, port)| Arc::strong_count(port) > 1)
-        && std::time::Instant::now() < deadline
-    {
-        tokio::time::sleep(PORT_RELEASE_POLL).await;
-    }
+    await_sole_reference(
+        &ports.iter().map(|(_, port)| port).collect::<Vec<_>>(),
+        EXIT_PORT_RELEASE_TIMEOUT,
+    )
+    .await;
     let mut referenced = 0;
     for (rack_id, port) in &ports {
         let holders = Arc::strong_count(port) - 1;
@@ -481,11 +491,7 @@ async fn stop_rack_and_await_port_release(rack_id: &str) {
         return;
     };
 
-    let deadline = std::time::Instant::now() + PORT_RELEASE_TIMEOUT;
-    while Arc::strong_count(&port) > 1 && std::time::Instant::now() < deadline {
-        tokio::time::sleep(PORT_RELEASE_POLL).await;
-    }
-
+    await_sole_reference(&[&port], PORT_RELEASE_TIMEOUT).await;
     if Arc::strong_count(&port) > 1 {
         log::warn!(
             "RACK {} | phase=stop status=port_still_referenced holders={} timeout_ms={}",

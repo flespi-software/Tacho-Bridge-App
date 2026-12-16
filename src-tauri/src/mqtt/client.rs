@@ -9,8 +9,6 @@ use std::time::Duration;
 use rumqttc::tokio_rustls::rustls;
 use rumqttc::v5::{AsyncClient, ConnectionError, MqttOptions, StateError, TlsError};
 
-use crate::config::{get_from_cache, CacheSection};
-
 use super::credentials::resolved_credentials;
 
 /// Maps a connection error to a short stable `kind` for one-line logs, plus a
@@ -107,8 +105,8 @@ pub(crate) fn is_closed_by_server(e: &ConnectionError) -> bool {
 /// Reports the application connection as refused by the server: logged, and
 /// kept as the connection state the window shows until a connection.
 pub(crate) fn report_app_refused(log_header: &str, kind: &str) {
-    let enabled = get_from_cache(CacheSection::Server, "auth_enabled") == "true";
-    let ident = get_from_cache(CacheSection::Ident, "ident");
+    let enabled = crate::config::auth_enabled();
+    let ident = crate::config::app_ident();
     // Once per refusal, not per retry: the attempts repeat every few seconds.
     if crate::global_app_handle::app_refused(app_refused_message(&ident, enabled)) {
         // A TLS port closes a plain connection the same way, before any CONNACK.
@@ -474,7 +472,7 @@ fn presented_names(presented: &[String]) -> String {
 /// retry, and the window keeps it until a connection gets through or the
 /// connections are set up anew (`global_app_handle::tls_failed`).
 fn report_tls_failure(log_header: &str, failure: &TlsFailureCause, e: &ConnectionError) {
-    let host = get_from_cache(CacheSection::Server, "host");
+    let host = crate::config::server_host();
     if !crate::global_app_handle::tls_failed(
         host.clone(),
         failure.reason.clone(),
@@ -504,7 +502,7 @@ pub(crate) fn apply_mqtt_credentials(mqtt_options: &mut MqttOptions) {
             log::debug!("[CONN] mqtt credentials applied (username set)");
             mqtt_options.set_credentials(username, password);
         }
-        None if get_from_cache(CacheSection::Server, "auth_enabled") == "true" => {
+        None if crate::config::auth_enabled() => {
             log::warn!("[CONN] authentication is enabled but no credentials are set: connecting anonymously");
         }
         None => {}
@@ -538,7 +536,7 @@ fn app_refused_message(ident: &str, auth_enabled: bool) -> String {
 /// Both once: the refused attempts repeat every few seconds, and each one
 /// already logs its own WARN line.
 fn report_auth_rejection(link: Link, log_header: &str, code: &str) {
-    let enabled = get_from_cache(CacheSection::Server, "auth_enabled") == "true";
+    let enabled = crate::config::auth_enabled();
     let log_rejection = || {
         log::error!(
             "{} [CONN] status=auth_rejected code={} auth_enabled={}",
@@ -551,7 +549,7 @@ fn report_auth_rejection(link: Link, log_header: &str, code: &str) {
     // has no device in the channel: the server does not say which it was.
     // A state of the connection, not a toast: it lasts until a connection.
     if link == Link::App {
-        let ident = get_from_cache(CacheSection::Ident, "ident");
+        let ident = crate::config::app_ident();
         if crate::global_app_handle::app_refused(app_refused_message(&ident, enabled)) {
             log_rejection();
         }

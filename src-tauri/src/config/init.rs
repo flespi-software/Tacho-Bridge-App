@@ -278,7 +278,7 @@ pub fn init_config() -> io::Result<()> {
         log::debug!("config: unchanged on disk, left as-is");
     }
 
-    load_config_to_cache(&config).map_err(io::Error::other)?;
+    load_config_to_cache(&config);
     CONFIG_INITIALIZED.store(true, std::sync::atomic::Ordering::SeqCst);
 
     Ok(())

@@ -142,53 +142,53 @@ pub(super) fn update_rack_card_ui(
 /// its rack while the session task was still winding down, and resurrecting a
 /// row for a card that is physically gone would be worse than losing one blink.
 pub(super) fn set_rack_card_state(iccid: &str, online: bool, authentication: bool) {
-    let update = {
-        let mut ui = lock(&RACK_CARDS_UI);
-        let mut update = None;
-        for (rack_id, list) in ui.iter_mut() {
-            let Some(card) = list.iter_mut().find(|c| c.iccid.as_deref() == Some(iccid)) else {
-                continue;
-            };
-            // Skip the emit when nothing actually changed: the activity setter is
-            // called on every request of an authentication burst, and re-emitting an
-            // identical state would push a rack-state event per APDU to the webview.
-            // This early return is what keeps the indicator steady through a burst —
-            // the icon is never re-rendered, so its animation never restarts.
-            if card.online == Some(online) && card.authentication == Some(authentication) {
-                return;
-            }
-            card.online = Some(online);
-            card.authentication = Some(authentication);
-            update = Some((rack_id.clone(), list.clone()));
-            break;
+    update_rack_card(iccid, |card| {
+        // Skip the emit when nothing actually changed: the activity setter is
+        // called on every request of an authentication burst, and re-emitting an
+        // identical state would push a rack-state event per APDU to the webview.
+        // This early return is what keeps the indicator steady through a burst —
+        // the icon is never re-rendered, so its animation never restarts.
+        if card.online == Some(online) && card.authentication == Some(authentication) {
+            return false;
         }
-        update
-    };
-    if let Some((rack_id, cards)) = update {
-        rack_update_cards(&rack_id, cards);
-    }
+        card.online = Some(online);
+        card.authentication = Some(authentication);
+        true
+    });
 }
 
 /// Sets or clears the reason the server does not serve a rack card (see
 /// `RackCard::problem`). Same lookup and no-op rules as `set_rack_card_state`.
 pub(super) fn set_rack_card_problem(iccid: &str, problem: Option<&str>) {
+    update_rack_card(iccid, |card| {
+        if card.problem.as_deref() == problem {
+            return false;
+        }
+        card.problem = problem.map(str::to_string);
+        true
+    });
+}
+
+/// Applies `change` to the listed rack card of `iccid`, and emits its rack's
+/// list when `change` reports a change. The emit runs after the UI lock is
+/// released.
+fn update_rack_card(iccid: &str, change: impl FnOnce(&mut RackCard) -> bool) {
     let update = {
         let mut ui = lock(&RACK_CARDS_UI);
-        let mut update = None;
-        for (rack_id, list) in ui.iter_mut() {
-            let Some(card) = list.iter_mut().find(|c| c.iccid.as_deref() == Some(iccid)) else {
-                continue;
-            };
-            if card.problem.as_deref() == problem {
-                return;
-            }
-            card.problem = problem.map(str::to_string);
-            update = Some((rack_id.clone(), list.clone()));
-            break;
+        let found = ui.iter_mut().find_map(|(rack_id, list)| {
+            let index = list
+                .iter()
+                .position(|c| c.iccid.as_deref() == Some(iccid))?;
+            Some((rack_id, list, index))
+        });
+        let Some((rack_id, list, index)) = found else {
+            return;
+        };
+        if !change(&mut list[index]) {
+            return;
         }
-        update
+        (rack_id.clone(), list.clone())
     };
-    if let Some((rack_id, cards)) = update {
-        rack_update_cards(&rack_id, cards);
-    }
+    let (rack_id, cards) = update;
+    rack_update_cards(&rack_id, cards);
 }

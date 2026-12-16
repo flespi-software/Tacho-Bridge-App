@@ -36,10 +36,6 @@ use serde_json::Value;
 /// happens.
 const PUBLISH_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Card-link silence that counts as "no authentication in flight" — the same
-/// rule the updater applies before an install restarts the app.
-const RECONNECT_QUIET_SECS: u64 = 60;
-
 /// Upper bound of the wait for that silence. Past it the reconnect goes ahead
 /// anyway: the new settings are already persisted, and a link that is never
 /// quiet (a busy rack) must not keep the application on the old ones forever.
@@ -60,27 +56,15 @@ pub(crate) async fn publish_bounded(
 }
 
 /// Waits (bounded by `max_wait`) until no card exchange happened for
-/// `RECONNECT_QUIET_SECS`, so the reconnect does not cut a VU authentication
+/// `CARD_QUIET_SECS`, so the reconnect does not cut a VU authentication
 /// mid-flight. Returns how long it waited.
 async fn wait_for_card_quiet(log_header: &str, max_wait: Duration) -> Duration {
     let started = std::time::Instant::now();
     let mut announced = false;
-    loop {
+    let busy = || {
         let quiet_for = crate::mqtt::seconds_since_card_activity();
-        if quiet_for >= RECONNECT_QUIET_SECS {
-            break;
-        }
-        let waited = started.elapsed();
-        if waited >= max_wait {
-            log::warn!(
-                "{} [CONN] status=reconnect_wait_expired quiet_secs={} waited_secs={}",
-                log_header,
-                quiet_for,
-                waited.as_secs()
-            );
-            break;
-        }
-        if !announced {
+        let busy = quiet_for < crate::mqtt::CARD_QUIET_SECS;
+        if busy && !announced {
             announced = true;
             log::info!(
                 "{} [CONN] status=reconnect_postponed reason=card_activity quiet_secs={}",
@@ -88,14 +72,15 @@ async fn wait_for_card_quiet(log_header: &str, max_wait: Duration) -> Duration {
                 quiet_for
             );
         }
-        // Sleep until the link would have been quiet long enough, re-checked
-        // at least every 5 s and never past the cap.
-        let until_quiet = Duration::from_secs(RECONNECT_QUIET_SECS - quiet_for);
-        let step = until_quiet
-            .min(Duration::from_secs(5))
-            .min(max_wait - waited)
-            .max(Duration::from_millis(100));
-        tokio::time::sleep(step).await;
+        busy
+    };
+    if !crate::mqtt::wait_while(busy, max_wait).await {
+        log::warn!(
+            "{} [CONN] status=reconnect_wait_expired quiet_secs={} waited_secs={}",
+            log_header,
+            crate::mqtt::seconds_since_card_activity(),
+            started.elapsed().as_secs()
+        );
     }
     started.elapsed()
 }
@@ -193,7 +178,7 @@ fn settings_report_payload() -> String {
         },
         "debug_log": crate::debug_log::status_json(),
         "server": {
-            "host": crate::config::get_from_cache(crate::config::CacheSection::Server, "host"),
+            "host": crate::config::server_host(),
         },
         "authentication": {
             "enabled": auth.enabled,

@@ -472,18 +472,27 @@ impl Write for RotatingLogWriter {
     }
 }
 
-/// Zips a single `log.txt` entry read from `source` into `sink` (streamed, not
-/// buffered). Shared by the rotation archiver and the fetch_logs upload packer.
-fn zip_log_entry<W: Write + std::io::Seek>(
-    source: &mut impl std::io::Read,
+/// A zip archive written to `sink` with its single `log.txt` entry open:
+/// what the rotation archiver and the fetch_logs upload packer both write.
+pub(crate) fn start_log_zip<W: Write + std::io::Seek>(
     sink: W,
-) -> std::io::Result<W> {
+) -> std::io::Result<zip::ZipWriter<W>> {
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
     let mut writer = zip::ZipWriter::new(sink);
     writer
         .start_file("log.txt", options)
         .map_err(std::io::Error::other)?;
+    Ok(writer)
+}
+
+/// Zips a single `log.txt` entry read from `source` into `sink` (streamed, not
+/// buffered).
+fn zip_log_entry<W: Write + std::io::Seek>(
+    source: &mut impl std::io::Read,
+    sink: W,
+) -> std::io::Result<W> {
+    let mut writer = start_log_zip(sink)?;
     std::io::copy(source, &mut writer)?;
     writer.finish().map_err(std::io::Error::other)
 }

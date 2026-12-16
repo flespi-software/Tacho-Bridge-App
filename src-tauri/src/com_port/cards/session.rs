@@ -15,7 +15,7 @@ use crate::com_port::rack::{publish_reply, run_serial_request, IdempotencySlot};
 use crate::com_port::state::{set_rack_card_problem, set_rack_card_state};
 use crate::com_port::transport::SharedPort;
 use crate::com_port::RECONNECT_DELAY_INITIAL_SECS;
-use crate::config::{get_from_cache, split_host_to_parts, CacheSection};
+use crate::config::split_host_to_parts;
 
 /// The rack link report of a card session: `{"iccid","slot","rack"}`. The
 /// server binds the session to its slot from `iccid` and `slot`; `rack` (the
@@ -197,7 +197,7 @@ pub(super) async fn rack_card_mqtt_loop(
 
     // the server may not be configured yet: wait for it like the other connection loops
     let (host, port) = loop {
-        let full_host = get_from_cache(CacheSection::Server, "host");
+        let full_host = crate::config::server_host();
         match split_host_to_parts(&full_host) {
             Ok(hp) => break hp,
             Err(e) => {

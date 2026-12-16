@@ -1,8 +1,6 @@
 //! The MQTT credentials in effect: the pair entered for this run only (kept in
 //! memory) or the one saved in the config, and the switch that enables them.
 
-use crate::config::{get_from_cache, CacheSection};
-
 /// Credentials entered for this run only ("Save to config" unchecked): they
 /// live here and nowhere on disk, and are gone with the process. Take
 /// precedence over the saved pair while set.
@@ -27,7 +25,7 @@ pub(crate) fn set_session_credentials(pair: Option<(String, String)>) {
 /// an anonymous connect: the switch is off, or it is on but no credentials
 /// have been provided yet (the startup prompt is still open).
 pub(crate) fn resolved_credentials() -> Option<(String, String)> {
-    if get_from_cache(CacheSection::Server, "auth_enabled") != "true" {
+    if !crate::config::auth_enabled() {
         return None;
     }
     known_credentials()
@@ -56,7 +54,7 @@ pub(crate) struct AuthState {
 }
 
 pub(crate) fn auth_state() -> AuthState {
-    let enabled = get_from_cache(CacheSection::Server, "auth_enabled") == "true";
+    let enabled = crate::config::auth_enabled();
     let saved = crate::config::saved_credentials();
     let session = session_credentials().clone();
     let (username, password) = session

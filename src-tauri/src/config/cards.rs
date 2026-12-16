@@ -143,7 +143,7 @@ fn update_card_config(
         log::debug!("Configuration saved successfully");
 
         // Load into runtime cache
-        load_config_to_cache(&config)?;
+        load_config_to_cache(&config);
         log::debug!("Configuration loaded to cache successfully");
 
         // Emit frontend update event
@@ -250,10 +250,7 @@ where
         log::error!("mutate_card_config: failed to save config: {}", e);
         return CardMutation::Failed;
     }
-    if let Err(e) = load_config_to_cache(&config) {
-        log::error!("mutate_card_config: failed to refresh cache: {}", e);
-        return CardMutation::Failed;
-    }
+    load_config_to_cache(&config);
 
     emit_card_config_event(
         "global-card-config-updated",
@@ -290,7 +287,7 @@ pub(super) async fn remove_card_from_config(
             save_config(&path, &config)?;
             log::debug!("Configuration saved successfully after removal");
 
-            load_config_to_cache(&config)?;
+            load_config_to_cache(&config);
             log::debug!("Configuration loaded to cache successfully");
 
             Ok(true)

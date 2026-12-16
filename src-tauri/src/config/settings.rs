@@ -16,7 +16,8 @@ use tauri::Emitter;
 
 // ───── Local Modules ─────
 use super::cache::{
-    current_server_uses_tls, get_from_cache, load_config_to_cache, tls_in_effect, CacheSection,
+    app_ident, auto_install_updates, beta_updates, current_server_uses_tls, dark_theme_label,
+    load_config_to_cache, server_host, tls_in_effect,
 };
 use super::store::{config_write_guard, get_config_path, load_config, save_config};
 use super::types::{
@@ -36,7 +37,7 @@ pub(super) fn update_appearance_config(
         dark_theme: dark_theme_from_label(theme),
     });
     save_config(config_path, &config)?;
-    load_config_to_cache(&config)?;
+    load_config_to_cache(&config);
 
     Ok(())
 }
@@ -90,7 +91,7 @@ pub(super) fn update_server_config(
     config.auto_install_updates = Some(auto_install_updates);
 
     save_config(config_path, &config)?;
-    load_config_to_cache(&config)?;
+    load_config_to_cache(&config);
 
     Ok(())
 }
@@ -107,7 +108,7 @@ pub fn set_debug_log_until(until: Option<u64>) -> Result<(), String> {
     }
     config.debug_log_until = until;
     save_config(&config_path, &config).map_err(|e| e.to_string())?;
-    load_config_to_cache(&config).map_err(|e| e.to_string())?;
+    load_config_to_cache(&config);
     Ok(())
 }
 
@@ -142,7 +143,7 @@ pub fn set_server_credentials(
         server.password = None;
     }
     save_config(&config_path, &config).map_err(|e| e.to_string())?;
-    load_config_to_cache(&config).map_err(|e| e.to_string())?;
+    load_config_to_cache(&config);
     Ok(())
 }
 
@@ -180,16 +181,16 @@ fn set_server_host_at(config_path: &Path, host: &str) -> Result<(), String> {
         config.sync = None;
     }
     save_config(config_path, &config).map_err(|e| e.to_string())?;
-    load_config_to_cache(&config).map_err(|e| e.to_string())?;
+    load_config_to_cache(&config);
     Ok(())
 }
 
 /// Emits the server-related part of the config (host, ident, theme, update
 /// channel) to the frontend as the `global-config-server` event.
 pub fn emit_global_config_server(app: &tauri::AppHandle) -> Result<(), Box<dyn Error>> {
-    let host = get_from_cache(CacheSection::Server, "host");
-    let ident = get_from_cache(CacheSection::Ident, "ident");
-    let appearance = get_from_cache(CacheSection::Appearance, "dark_theme");
+    let host = server_host();
+    let ident = app_ident();
+    let appearance = dark_theme_label();
 
     let mut config_app_payload = HashMap::new();
     // The switch as it is in effect, for the settings dialog.
@@ -198,14 +199,8 @@ pub fn emit_global_config_server(app: &tauri::AppHandle) -> Result<(), Box<dyn E
     config_app_payload.insert("tls", tls.to_string());
     config_app_payload.insert("ident", ident);
     config_app_payload.insert("dark_theme", appearance);
-    config_app_payload.insert(
-        "beta_updates",
-        get_from_cache(CacheSection::Updates, "beta_updates"),
-    );
-    config_app_payload.insert(
-        "auto_install_updates",
-        get_from_cache(CacheSection::Updates, "auto_install_updates"),
-    );
+    config_app_payload.insert("beta_updates", beta_updates().to_string());
+    config_app_payload.insert("auto_install_updates", auto_install_updates().to_string());
     // Authentication state for the settings dialog and the startup prompt,
     // the password included: the dialog shows the pair in effect.
     let auth = crate::mqtt::auth_state();

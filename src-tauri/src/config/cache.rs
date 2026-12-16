@@ -48,15 +48,6 @@ pub(super) fn cache_guard() -> std::sync::MutexGuard<'static, CacheConfigData> {
         }
     }
 }
-/// The cache section `get_from_cache` reads a key from.
-#[derive(Debug)]
-pub enum CacheSection {
-    Server,
-    Ident,
-    Appearance,
-    Updates,
-}
-
 /// Returns a clone of the CardConfig for the given card number from the runtime cache,
 /// or None if the card is not known yet.
 pub fn get_card_config_from_cache(card_number: &str) -> Option<CardConfig> {
@@ -107,56 +98,52 @@ pub fn find_card_number_by_iccid(iccid: &str) -> Option<String> {
     Some(matches[0].clone())
 }
 
-/// Retrieves a value from the cache by key.
-/// This function locks the cache, retrieves the value for the given key, and returns it.
-pub fn get_from_cache(section: CacheSection, key: &str) -> String {
-    let cache = cache_guard();
-
-    match section {
-        CacheSection::Server => match (&cache.server, key) {
-            (Some(server), "host") => server.host.clone(),
-            // MQTT credentials; empty string = not configured (anonymous connect).
-            (Some(server), "username") => server.username.clone().unwrap_or_default(),
-            (Some(server), "password") => server.password.clone().unwrap_or_default(),
-            // "true"/"false"; absent = anonymous connect
-            (Some(server), "auth_enabled") => server.auth_enabled.unwrap_or(false).to_string(),
-            (Some(_), _) => {
-                log::debug!("cache: unknown key for server section: {}", key);
-                "".to_string()
-            }
-            (None, _) => "".to_string(),
-        },
-
-        CacheSection::Ident => cache.ident.clone().unwrap_or_default(),
-
-        CacheSection::Appearance => match (&cache.appearance, key) {
-            (Some(appearance), "dark_theme") => format!("{:?}", appearance.dark_theme),
-            (Some(_), _) => {
-                log::debug!("cache: unknown key for appearance section: {}", key);
-                "".to_string()
-            }
-            (None, _) => "".to_string(),
-        },
-
-        // "true"/"false"; absent flags read as "false" (stable channel,
-        // manual installs).
-        CacheSection::Updates => match key {
-            "beta_updates" => cache.beta_updates.unwrap_or(false).to_string(),
-            "auto_install_updates" => cache.auto_install_updates.unwrap_or(false).to_string(),
-            _ => {
-                log::debug!("cache: unknown key for updates section: {}", key);
-                "".to_string()
-            }
-        },
-    }
+/// The server address (`host:port`), empty while none is configured.
+pub fn server_host() -> String {
+    cache_guard()
+        .server
+        .as_ref()
+        .map(|server| server.host.clone())
+        .unwrap_or_default()
 }
 
-/// Loads the configuration file into the cache.
-/// This function reads the configuration file, parses it, and loads the cards into the global cache,
-/// which is used to synchronize the launch of asynchronous tasks for MQTT connection, as well as for display on the interface.
-pub(super) fn load_config_to_cache(
-    config: &ConfigurationFile,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+/// Whether the connections sign in with credentials (absent: anonymous).
+pub fn auth_enabled() -> bool {
+    cache_guard()
+        .server
+        .as_ref()
+        .and_then(|server| server.auth_enabled)
+        .unwrap_or(false)
+}
+
+/// The app ident (`TBA` + 13 digits), empty before the config is loaded.
+pub fn app_ident() -> String {
+    cache_guard().ident.clone().unwrap_or_default()
+}
+
+/// The theme as the frontend names it (`Auto`, `Dark`, `Light`), empty
+/// while none is configured.
+pub fn dark_theme_label() -> String {
+    cache_guard()
+        .appearance
+        .as_ref()
+        .map(|appearance| format!("{:?}", appearance.dark_theme))
+        .unwrap_or_default()
+}
+
+/// Whether updates come from the pre-release channel (absent: stable).
+pub fn beta_updates() -> bool {
+    cache_guard().beta_updates.unwrap_or(false)
+}
+
+/// Whether updates install on their own (absent: manual installs).
+pub fn auto_install_updates() -> bool {
+    cache_guard().auto_install_updates.unwrap_or(false)
+}
+
+/// Replaces the cache with a configuration just loaded or saved: the
+/// connections, the card sessions and the UI read it from here.
+pub(super) fn load_config_to_cache(config: &ConfigurationFile) {
     log::debug!("load_config_to_cache");
 
     let mut cache = cache_guard();
@@ -170,8 +157,6 @@ pub(super) fn load_config_to_cache(
         debug_log_until: config.debug_log_until,
         sync: config.sync.clone(),
     };
-
-    Ok(())
 }
 
 /// The persisted extended-debug window: `Some(0)` = on until switched off,
@@ -201,7 +186,7 @@ pub(super) fn tls_in_effect(saved: Option<bool>, port: u16) -> bool {
 /// `server_uses_tls` for the port of the cached host, `false` when the host
 /// does not parse (no connection is built from it then).
 pub fn current_server_uses_tls() -> bool {
-    let host = get_from_cache(CacheSection::Server, "host");
+    let host = server_host();
     split_host_to_parts(&host).is_ok_and(|(_, port)| server_uses_tls(port))
 }
 

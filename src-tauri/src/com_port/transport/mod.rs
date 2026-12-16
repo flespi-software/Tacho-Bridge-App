@@ -31,8 +31,8 @@ use tokio::sync::Mutex as AsyncMutex;
 // Re-exported for the rest of `com_port`, which reaches every item of the
 // transport as `transport::X`.
 pub(super) use envelope::{
-    ms_field, normalize_hex, parse_envelope, PollSpec, SerialEnvelope, SERIAL_MS_MAX,
-    SERIAL_MS_MIN, SERIAL_READ_DEADLINE, SERIAL_REPLY_TIMEOUT,
+    bounded_ms, ms_field, normalize_hex, parse_envelope, PollSpec, SerialEnvelope, SERIAL_MS_MIN,
+    SERIAL_READ_DEADLINE, SERIAL_REPLY_TIMEOUT,
 };
 pub(super) use health::{
     port_failed_ops, port_key, release_port, take_unsolicited, track_port, untrack_port,

@@ -33,7 +33,7 @@ pub fn handle(client: &AsyncClient, log_header: &str, request_id: u64, payload: 
     let log_header = log_header.to_string();
     async_runtime::spawn(async move {
         // The address in effect: setting the same one again changes nothing to reconnect for.
-        let before = crate::config::get_from_cache(crate::config::CacheSection::Server, "host");
+        let before = crate::config::server_host();
         let changed = parsed
             .as_ref()
             .is_ok_and(|host| host.trim() != before.trim());

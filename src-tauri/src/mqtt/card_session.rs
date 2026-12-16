@@ -27,7 +27,7 @@ use serde_json::Value;
 use tauri::async_runtime::{self, JoinHandle};
 
 use crate::backoff::LinkState;
-use crate::config::{get_from_cache, split_host_to_parts, CacheSection};
+use crate::config::split_host_to_parts;
 use crate::global_app_handle::card_emit_event;
 use crate::smart_card::{
     protocol_from_str, protocol_to_str, ManagedCard, ProcessingCard, SW_TECHNICAL_PROBLEM,
@@ -146,7 +146,7 @@ pub async fn ensure_connection(
     // failing on the host would leave the card served by nothing. Read under
     // the pool lock: a settings save drains the pool after the new host is in
     // the cache, so a session registered after that drain uses the new host.
-    let full_host = get_from_cache(CacheSection::Server, "host");
+    let full_host = crate::config::server_host();
     let (host, port) = match split_host_to_parts(&full_host) {
         Ok(host_port) => host_port,
         Err(e) => {

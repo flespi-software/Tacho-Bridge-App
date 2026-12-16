@@ -68,7 +68,8 @@ pub fn set_sync_state(state: SyncState) -> Result<(), String> {
     }
     config.sync = Some(state);
     save_config(&config_path, &config).map_err(|e| e.to_string())?;
-    load_config_to_cache(&config).map_err(|e| e.to_string())
+    load_config_to_cache(&config);
+    Ok(())
 }
 
 /// The outcome of `replace_synced_cards`.
@@ -117,7 +118,7 @@ pub fn replace_synced_cards(
     if decided_on.is_some_and(|hash| synced_hash(&config) != hash) {
         // The cache may be what lagged (a hand edit of the file): the next
         // decision is made on the file.
-        load_config_to_cache(&config).map_err(|e| e.to_string())?;
+        load_config_to_cache(&config);
         return Ok(None);
     }
 
@@ -138,7 +139,7 @@ pub fn replace_synced_cards(
     let (replaced, updated) = merge_synced_cards(&mut config, cards, state);
 
     save_config(&config_path, &config).map_err(|e| e.to_string())?;
-    load_config_to_cache(&config).map_err(|e| e.to_string())?;
+    load_config_to_cache(&config);
 
     for number in &replaced.removed {
         emit_card_config_event("global-card-config-updated", number.clone(), None);
