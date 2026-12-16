@@ -679,12 +679,6 @@ impl CardSession {
     /// A request of the server: `{"finish": bool, "payload": "<apdu hex>"}`
     /// on `request/<id>/...`, answered on the matching `response/...` topic.
     async fn on_request(&mut self, publish: &Publish) {
-        // Every publish on a card connection is a VU-driven exchange: mark
-        // card activity so the auto-updater never restarts the app
-        // mid-authentication.
-        touch_card_activity();
-        self.last_request_at = Instant::now();
-
         let topic = match std::str::from_utf8(&publish.topic) {
             Ok(topic) => topic,
             Err(e) => {
@@ -696,6 +690,21 @@ impl CardSession {
                 return;
             }
         };
+        // Only `request/...` publishes are card requests, as on the rack
+        // path: anything else (a future control topic, a retained stray) must
+        // not run on the card, and its reply would go back to that topic.
+        if !topic.starts_with("request/") {
+            log::warn!(
+                "{} [MQTT] status=ignored reason=unknown_topic topic={}",
+                self.log_header,
+                topic
+            );
+            return;
+        }
+        // A request is a VU-driven exchange: mark card activity so the
+        // auto-updater never restarts the app mid-authentication.
+        touch_card_activity();
+        self.last_request_at = Instant::now();
         let response_topic = request_to_response_topic(topic);
 
         let request_id = request_id_from_topic(topic);
@@ -1020,8 +1029,9 @@ impl CardSession {
         // (multiplied across parallel rack cards). Skipped when the exchange
         // failed (above): the card was not reached, and claiming
         // PRESENT/online then resurrects a row the monitor may have just
-        // deleted for an unplugged reader, leaving a ghost entry.
-        if !self.busy_announced {
+        // deleted for an unplugged reader, leaving a ghost entry. Nor for a
+        // session retired during the exchange: its row is already gone.
+        if !self.busy_announced && !self.retired() {
             self.emit(Some(true), Some(true));
             self.busy_announced = true;
         }
