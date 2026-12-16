@@ -200,14 +200,6 @@ pub enum CardMutation {
     Failed,
 }
 
-impl CardMutation {
-    /// True when the card's stored state now reflects the request — either it
-    /// was written or it already matched.
-    pub fn is_ok(&self) -> bool {
-        matches!(self, CardMutation::Saved | CardMutation::Unchanged)
-    }
-}
-
 /// Applies `mutate` to one card entry under the global config write lock:
 /// fresh load from disk → mutate → save → refresh cache → emit the frontend
 /// event. The closure returns whether it actually changed anything; when it
@@ -610,13 +602,10 @@ mod tests {
     // back into a bool.
     #[test]
     fn card_mutation_separates_missing_cards_from_failures() {
-        assert!(CardMutation::Saved.is_ok());
-        assert!(CardMutation::Unchanged.is_ok());
-        assert!(!CardMutation::UnknownCard.is_ok());
-        assert!(!CardMutation::Failed.is_ok());
-        // The two non-ok outcomes must stay distinguishable: callers log the
-        // first at debug and only the second at error.
+        // The two outcomes must stay distinguishable: callers log the first
+        // at debug and only the second at error.
         assert_ne!(CardMutation::UnknownCard, CardMutation::Failed);
+        assert_ne!(CardMutation::Saved, CardMutation::Unchanged);
     }
 
     #[test]

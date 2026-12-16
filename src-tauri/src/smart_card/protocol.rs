@@ -4,7 +4,7 @@
 use log::{error, info, warn};
 use pcsc::Protocols;
 
-use crate::config::{get_card_config_from_cache, mutate_card_config};
+use crate::config::{get_card_config_from_cache, mutate_card_config, CardMutation};
 
 /// Renders a PCSC protocol as the config string form ("T0"/"T1").
 pub fn protocol_to_str(protocol: Protocols) -> &'static str {
@@ -38,28 +38,7 @@ pub(super) fn resolve_t_protocol(card_number: &str, atr: &AtrProtocol) -> Protoc
     }
 
     match get_card_config_from_cache(card_number).and_then(|card| card.t_protocol) {
-        Some(stored) => match protocol_from_str(&stored) {
-            Some(protocol) => {
-                if protocol != atr_protocol {
-                    info!(
-                        "Card {}: using stored T protocol {} (ATR suggests {})",
-                        card_number,
-                        protocol_to_str(protocol),
-                        protocol_to_str(atr_protocol)
-                    );
-                }
-                protocol
-            }
-            None => {
-                warn!(
-                    "Card {}: invalid t_protocol value {:?} in config (expected \"T0\" or \"T1\"), using ATR-derived {}",
-                    card_number,
-                    stored,
-                    protocol_to_str(atr_protocol)
-                );
-                atr_protocol
-            }
-        },
+        Some(stored) => stored_protocol(card_number, &stored, atr_protocol),
         None => {
             // Only a conclusive ATR read may be persisted. Storing a fallback
             // guess would freeze it: every later connection reuses the stored
@@ -76,12 +55,21 @@ pub(super) fn resolve_t_protocol(card_number: &str, atr: &AtrProtocol) -> Protoc
             }
 
             let value = protocol_to_str(atr_protocol);
-            if mutate_card_config(card_number, |card| {
+            // The file may hold a protocol the cache has not seen (typed in
+            // by hand while the app runs): a stored value wins, as above.
+            let mut on_file = None;
+            let outcome = mutate_card_config(card_number, |card| {
+                if card.t_protocol.is_some() {
+                    on_file = card.t_protocol.clone();
+                    return false;
+                }
                 card.t_protocol = Some(value.to_string());
                 true
-            })
-            .is_ok()
-            {
+            });
+            if let Some(stored) = on_file {
+                return stored_protocol(card_number, &stored, atr_protocol);
+            }
+            if matches!(outcome, CardMutation::Saved) {
                 info!(
                     "Card {}: stored ATR-derived T protocol {} in config",
                     card_number, value
@@ -90,6 +78,33 @@ pub(super) fn resolve_t_protocol(card_number: &str, atr: &AtrProtocol) -> Protoc
                 // to learn it, or the next server change reads as a conflict.
                 crate::cards_sync::on_local_change();
             }
+            atr_protocol
+        }
+    }
+}
+
+/// The protocol of a stored `t_protocol` value; an invalid one falls back to
+/// the ATR-derived protocol.
+fn stored_protocol(card_number: &str, stored: &str, atr_protocol: Protocols) -> Protocols {
+    match protocol_from_str(stored) {
+        Some(protocol) => {
+            if protocol != atr_protocol {
+                info!(
+                    "Card {}: using stored T protocol {} (ATR suggests {})",
+                    card_number,
+                    protocol_to_str(protocol),
+                    protocol_to_str(atr_protocol)
+                );
+            }
+            protocol
+        }
+        None => {
+            warn!(
+                "Card {}: invalid t_protocol value {:?} in config (expected \"T0\" or \"T1\"), using ATR-derived {}",
+                card_number,
+                stored,
+                protocol_to_str(atr_protocol)
+            );
             atr_protocol
         }
     }
