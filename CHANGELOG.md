@@ -391,3 +391,9 @@ All notable changes to this project will be documented in this file.
 - Reworked the settings, card activity and card rack code to remove duplicates, with no change in behaviour.
 - Reworked the window code into smaller tested parts, with no change in behaviour. The authentication switch tooltip no longer mentions tokens.
 - Reworked the card rack monitor and the window setup code into smaller parts and brought the code comments up to date. An unchanged card rack presence report is no longer logged as a change.
+
+### [0.8.4-beta.7] - 2026-12-16
+
+🆕 Features / Improvements
+
+- Added a Linux build for 64-bit ARM computers such as the Raspberry Pi 3, 4 and 5.
