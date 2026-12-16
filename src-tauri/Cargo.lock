@@ -3697,7 +3697,7 @@ dependencies = [
 
 [[package]]
 name = "tacho-bridge-application"
-version = "0.8.4-beta.8"
+version = "0.8.4-beta.9"
 dependencies = [
  "chrono",
  "encoding_rs",

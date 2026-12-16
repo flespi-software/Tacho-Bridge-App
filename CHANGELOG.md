@@ -404,3 +404,13 @@ All notable changes to this project will be documented in this file.
 
 - Made the release builds safer and ready for GitHub's runner changes. Signing keys reach only the signing steps, the Linux builds run on Ubuntu 24.04 runners and still start on Ubuntu 22.04 and Debian 12, and re-running an older build no longer moves the update channels back.
 - Updated the libraries the application is built with to their latest compatible versions, including Tauri 2.13.1.
+
+### [0.8.4-beta.9] - 2026-12-16
+
+🛠 Fixes
+
+- Fixed the session status of a reader card that could be shown wrong after the window was reloaded during an authentication.
+
+🆕 Features / Improvements
+
+- Builds that GitHub leaves without a runner are now re-run automatically.
