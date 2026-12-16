@@ -117,6 +117,31 @@ pub fn replay_access_warning() {
 /// Safe to call repeatedly: besides startup it is retried in the background
 /// after a failed startup (lib.rs `spawn_config_init_retry`) and by a settings
 /// save while the config is still missing (`update_server`).
+/// Set once this run has a copy of the unparseable config (see `init_config`).
+static BACKED_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Puts an unparseable config moved aside back in place after its salvage
+/// could not be saved: with no file at all, the next attempt would take the
+/// first-run path and give the device a new ident and no server.
+fn restore_moved_original(original: &std::path::Path, config_path: &std::path::Path) {
+    match fs::rename(original, config_path) {
+        Ok(()) => {
+            // The next attempt must make its own backup again.
+            BACKED_UP.store(false, std::sync::atomic::Ordering::SeqCst);
+            log::error!(
+                "config: the salvaged config could not be saved: {:?} is back in place",
+                config_path
+            );
+        }
+        Err(e) => log::error!(
+            "config: the salvaged config could not be saved and {:?} could not be put back ({}): the original is {:?}",
+            config_path,
+            e,
+            original
+        ),
+    }
+}
+
 pub fn init_config() -> io::Result<()> {
     // Startup also participates in the write serialization: a card task or a
     // settings save may be persisting while the startup retry re-inits.
@@ -132,6 +157,9 @@ pub fn init_config() -> io::Result<()> {
     let mut needs_save = true;
     // Whether a failed save may be ignored: true when only the version stamp changed.
     let mut save_optional = false;
+    // Where an unparseable original was moved aside (the copy failed, usually
+    // on a full disk): put back if the salvage cannot be written either.
+    let mut moved_aside: Option<std::path::PathBuf> = None;
 
     // Only a definite "not found" means a first run. `Path::exists()` is also
     // false on any metadata error (permissions, a cloud-sync placeholder not
@@ -189,17 +217,18 @@ pub fn init_config() -> io::Result<()> {
                 // A copy keeps the original in place until the atomic save
                 // below replaces it: a crash or a full disk in between must
                 // not leave the app with no config (it would start over with
-                // a new ident). The rename is a fallback for a full disk.
+                // a new ident). The rename is a fallback for a full disk, undone
+                // below when the save fails too.
                 // One copy per run: a save that keeps failing brings this path
                 // back on every init retry, and the file has not changed since.
-                static BACKED_UP: std::sync::atomic::AtomicBool =
-                    std::sync::atomic::AtomicBool::new(false);
                 let backed_up = if BACKED_UP.load(std::sync::atomic::Ordering::SeqCst) {
                     Ok(())
                 } else {
-                    fs::copy(&config_path, &backup)
-                        .map(|_| ())
-                        .or_else(|_| fs::rename(&config_path, &backup))
+                    fs::copy(&config_path, &backup).map(|_| ()).or_else(|_| {
+                        fs::rename(&config_path, &backup)?;
+                        moved_aside = Some(backup.clone());
+                        Ok::<(), io::Error>(())
+                    })
                 };
                 BACKED_UP.store(backed_up.is_ok(), std::sync::atomic::Ordering::SeqCst);
                 if let Err(backup_err) = backed_up {
@@ -236,7 +265,12 @@ pub fn init_config() -> io::Result<()> {
                     e
                 )
             }
-            Err(e) => return Err(io::Error::other(e)),
+            Err(e) => {
+                if let Some(original) = &moved_aside {
+                    restore_moved_original(original, &config_path);
+                }
+                return Err(io::Error::other(e));
+            }
         }
     } else {
         log::debug!("config: unchanged on disk, left as-is");
@@ -288,6 +322,23 @@ cards:
         );
         assert!(cfg.cards.contains_key("GOODCARD00000001"));
         assert!(cfg.debug_log_until.is_none());
+    }
+
+    #[test]
+    fn a_moved_aside_original_is_put_back() {
+        let dir = crate::config::test_support::unique_tmp_dir("init-restore");
+        let config_path = dir.join("config.yaml");
+        let moved = dir.join("config.yaml.corrupt.20260101_000000");
+        std::fs::write(&moved, "ident: TBA0000000000001\n:::").unwrap();
+        BACKED_UP.store(true, std::sync::atomic::Ordering::SeqCst);
+        restore_moved_original(&moved, &config_path);
+        assert_eq!(
+            std::fs::read_to_string(&config_path).unwrap(),
+            "ident: TBA0000000000001\n:::"
+        );
+        assert!(!moved.exists());
+        assert!(!BACKED_UP.load(std::sync::atomic::Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
