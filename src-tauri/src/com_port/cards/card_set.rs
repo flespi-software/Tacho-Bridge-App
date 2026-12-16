@@ -204,6 +204,16 @@ pub(in crate::com_port) async fn apply_cards_set(
     // (or moved to another one, where the set lists it anew).
     {
         let mut tasks = lock(&RACK_CARD_TASKS);
+        // Checked again under the lock the sessions are spawned under: a newer
+        // set that took over and spawned its sessions since the check above
+        // must not lose them to this outdated list.
+        if card_epoch(&rack_id) != epoch {
+            log::info!(
+                "{} [CARDS] status=superseded reason=newer_card_set",
+                log_header
+            );
+            return false;
+        }
         let gone: Vec<String> = tasks
             .iter()
             .filter(|(iccid, task)| task.rack_id == rack_id && !listed(task.slot, iccid))
@@ -225,17 +235,27 @@ pub(in crate::com_port) async fn apply_cards_set(
 
     // UI rows of this rack the set no longer lists, same rule. Outside the
     // tasks lock (lock-order discipline with the UI paths).
+    // Same epoch rule as above, under the lock the rows are written under.
     let remaining = {
         let mut ui = lock(&RACK_CARDS_UI);
-        ui.get_mut(&rack_id).and_then(|list| {
-            let before = list.len();
-            list.retain(|c| {
-                c.iccid
-                    .as_deref()
-                    .is_some_and(|iccid| listed(c.slot, iccid))
-            });
-            (list.len() != before).then(|| list.clone())
+        (card_epoch(&rack_id) == epoch).then(|| {
+            ui.get_mut(&rack_id).and_then(|list| {
+                let before = list.len();
+                list.retain(|c| {
+                    c.iccid
+                        .as_deref()
+                        .is_some_and(|iccid| listed(c.slot, iccid))
+                });
+                (list.len() != before).then(|| list.clone())
+            })
         })
+    };
+    let Some(remaining) = remaining else {
+        log::info!(
+            "{} [CARDS] status=superseded reason=newer_card_set",
+            log_header
+        );
+        return false;
     };
     if let Some(list) = remaining {
         rack_update_cards(&rack_id, list);
