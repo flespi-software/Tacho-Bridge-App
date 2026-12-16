@@ -133,17 +133,16 @@ pub(crate) fn card_status(payload: &[u8]) -> Option<String> {
     )
 }
 
+/// A card reply as the server expects it: `{"payload": "<rapdu hex>"}`.
 pub(super) fn process_rapdu_mqtt_hex(rapdu_mqtt_hex: String) -> String {
-    // Create a JSON object with the hex value
     serde_json::json!({
         "payload": rapdu_mqtt_hex,
     })
-    // Serialize the JSON object to a string and assign it to `payload_ack`
     .to_string()
 }
 
-// Session-start (ATR) reply: the payload plus the actual T protocol the card is opened with.
-// Old servers ignore the extra field, new ones seed their per-tracker protocol value from it.
+/// Session-start (ATR) reply: the payload plus the actual T protocol the card is opened with.
+/// Old servers ignore the extra field, new ones seed their per-tracker protocol value from it.
 pub(super) fn process_session_start_mqtt_hex(atr_hex: String, protocol: &str) -> String {
     serde_json::json!({
         "payload": atr_hex,

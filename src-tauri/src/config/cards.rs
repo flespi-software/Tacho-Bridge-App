@@ -16,8 +16,8 @@ use super::types::{is_valid_card_number, CardConfig};
 use crate::global_app_handle::emit_card_config_event;
 use crate::mqtt::remove_connections;
 
-/// Updates the configuration with a new card.
-/// This function updates the configuration file with a new card's ATR and card number.
+/// Adds the card entry `card_number`, or updates its name and ICCID link,
+/// from the frontend form `content`.
 fn update_card_config(
     config_path: &Path,
     card_number: &str,
@@ -313,7 +313,8 @@ pub(super) async fn remove_card_from_config(
 
         #[cfg(target_os = "linux")]
         {
-            // "Super hack" to reload card states and trigger an event to update readers.
+            // Linux only: rescan the readers after the removal, so the row of a
+            // card that sits in one under the removed number is reported anew.
 
             use crate::smart_card::manual_sync_cards;
             use tokio::time::sleep;

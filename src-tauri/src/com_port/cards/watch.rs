@@ -49,7 +49,8 @@ fn forget_rack_watch(rack_id: &str, arming: u64) {
 /// `{"cmd":"<hex>","interval_ms":1000,"idle_ms":...,"deadline_ms":...}`. A background task
 /// executes the opaque command every interval through that rack's FIFO port queue and publishes
 /// the reply back (topic `rack/<id>/watch` of the application connection, the standard response
-/// envelope) ONLY when its bytes change. Re-arming resets the baseline, so the first successful
+/// envelope) when its bytes change, and the unchanged reply again every `refresh_ms` (default
+/// 30 s, at least 1 s) so a server that lost one still converges. Re-arming resets the baseline, so the first successful
 /// exchange is always published — that is how the server catches updates missed while its
 /// discovery chain was busy. The report goes to the server instance the instruction came from
 /// (`generation`, see `rack::app_link_is`); once that instance is gone or the rack's link is
@@ -148,9 +149,8 @@ pub(in crate::com_port) fn start_rack_watch(
                 continue;
             }
             failures = 0;
-            if last.as_deref() == Some(exchange.resp_hex.as_str())
-                && last_report.elapsed() < refresh
-            {
+            let unchanged = last.as_deref() == Some(exchange.resp_hex.as_str());
+            if unchanged && last_report.elapsed() < refresh {
                 continue;
             }
             // The link went down while the exchange ran: this watch is being
@@ -174,12 +174,21 @@ pub(in crate::com_port) fn start_rack_watch(
             // `end` says whether the device finished the reply (silence) or a bound cut it
             // (deadline): a long reply can arrive with pauses inside it, and a cut one is
             // rejected by the server
-            log::info!(
-                "{} [WATCH] status=change_detected rx_bytes={} end={}",
-                log_header,
-                exchange.resp_hex.len() / 2,
-                end
-            );
+            if unchanged {
+                log::debug!(
+                    "{} [WATCH] status=refresh rx_bytes={} end={}",
+                    log_header,
+                    exchange.resp_hex.len() / 2,
+                    end
+                );
+            } else {
+                log::info!(
+                    "{} [WATCH] status=change_detected rx_bytes={} end={}",
+                    log_header,
+                    exchange.resp_hex.len() / 2,
+                    end
+                );
+            }
             match mqtt_client
                 .publish(
                     watch_topic.clone(),

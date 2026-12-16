@@ -155,8 +155,8 @@ pub fn sc_monitor() {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(monitor_pass)) {
             Ok(Ok(PassEnd::Rescan)) => {
                 reported_error = None;
-                // Deliberate restart (rescan requested, or the monitored
-                // window closed normally): re-establish immediately.
+                // Deliberate restart (a rescan was requested): re-establish
+                // immediately.
                 retry_delay = MONITOR_RETRY_MIN;
                 continue;
             }
@@ -255,8 +255,7 @@ fn pcsc_service_gone(e: pcsc::Error) -> bool {
 /// monitor thread at 100% CPU, re-establishing a context per iteration.
 #[derive(Debug, PartialEq, Eq)]
 enum PassEnd {
-    /// A rescan was requested (or the poll window closed normally): the next
-    /// pass should start immediately.
+    /// A rescan was requested: the next pass should start immediately.
     Rescan,
     /// The pass could not do its job and gave up early. Back off before
     /// retrying so a permanent fault does not spin. `was_healthy`: at least

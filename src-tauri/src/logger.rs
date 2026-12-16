@@ -265,11 +265,13 @@ struct RotatingLogWriter {
     limit: u64,
     keep: usize,
     failed_rotate_at: Option<Instant>,
-    /// True when the last byte written was a newline. fern delivers one record
-    /// as several `write` calls (message body, then the line separator), and
-    /// rotating between them would split the record across two files — an
-    /// unterminated tail in the archived generation and a timestamp-less head
-    /// in the fresh one, which then confuses the fetch_logs period filter.
+    /// True when the last byte written was a newline. fern writes one record
+    /// with several `write` calls (the formatted pieces, then the line
+    /// separator), and rotating between them would split the record across
+    /// two files — an unterminated tail in the archived generation and a
+    /// timestamp-less head in the fresh one, which then confuses the
+    /// fetch_logs period filter. A record with a newline inside its message
+    /// can still be split there: its later lines carry no timestamp anyway.
     at_line_start: bool,
 }
 

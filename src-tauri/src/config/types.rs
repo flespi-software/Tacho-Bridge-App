@@ -173,8 +173,8 @@ pub struct ServerConfig {
     /// `false`/absent → anonymous connect, whatever the fields hold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_enabled: Option<bool>,
-    /// Saved credentials (flespi channels accept a token as the username,
-    /// password usually empty). Absent fields are not written back to the file.
+    /// Saved credentials: the username and password the server's channel
+    /// expects. Absent fields are not written back to the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -189,7 +189,7 @@ impl std::fmt::Debug for ServerConfig {
             .field("host", &self.host)
             .field("tls", &self.tls)
             .field("auth_enabled", &self.auth_enabled)
-            // usually a flespi token: as secret as the password
+            // the username is half of the sign-in: kept out of the log too
             .field("username", &self.username.as_ref().map(|_| "<redacted>"))
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
             .finish()

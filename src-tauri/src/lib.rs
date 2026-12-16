@@ -366,6 +366,88 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Replays the current state into a freshly loaded webview. The backend is
+/// already running (started in setup()): this runs at startup, and again
+/// after every reload or dev hot-reload.
+fn replay_state_to_frontend(app: &tauri::AppHandle, held_elsewhere: bool) {
+    // No backend in this process: nothing to replay but why.
+    if held_elsewhere {
+        global_app_handle::emit_notification_event(
+            "global-notification",
+            global_app_handle::NotificationPayload {
+                notification_type: "another_instance".to_string(),
+                message: instance::HELD_ELSEWHERE_MESSAGE.to_string(),
+            },
+        );
+        return;
+    }
+
+    match config::emit_global_config_server(app) {
+        Ok(_) => log::debug!("Global config server emitted successfully."),
+        Err(e) => log::error!("Failed to emit global config server: {:?}", e),
+    }
+
+    // The card list of the card board.
+    config::emit_all_card_configs();
+
+    // Last known rack state: the rack monitor runs independently and may have
+    // reported the rack before the frontend subscribed.
+    global_app_handle::emit_current_rack_state();
+
+    // Last known app connection status: the connection task starts before the
+    // webview and its first ONLINE emit may have fired with no listener.
+    global_app_handle::emit_current_app_connection();
+
+    // A card list conflict raised before the webview listened.
+    cards_sync::emit_current();
+
+    // Notifications raised before the webview listened.
+    logger::replay_access_warning();
+    com_port::replay_port_busy();
+
+    // A continuous slot blink is stopped by its dialog, which went with the
+    // previous page.
+    com_port::stop_all_slot_blinks();
+
+    // Still running on an empty config (the startup load failed): say so
+    // again, and retry the load right away — the user is at the window now,
+    // possibly having just granted the access the startup lacked.
+    config::replay_access_warning();
+    if !config::is_initialized() {
+        CONFIG_RETRY_KICK.notify_one();
+    }
+    async_runtime::spawn(updater::replay_pending_update());
+
+    // Last reported reader states first: the rescan below skips cards whose
+    // session is already running.
+    global_app_handle::emit_current_reader_states();
+
+    // The PCSC monitor only emits on card-state CHANGES; a rescan from UNAWARE
+    // re-reports every present card through the normal pipeline, so the view
+    // converges on the real state.
+    smart_card::request_rescan();
+}
+
+/// The close button of the main window. With an active tray it only hides
+/// the window and the APDU bridge keeps working. Without a tray it starts the
+/// exit, whose asynchronous preparation shows progress; a close during that
+/// preparation is ignored.
+fn on_main_window_event(window: &tauri::WebviewWindow, event: &WindowEvent) {
+    let WindowEvent::CloseRequested { api, .. } = event else {
+        return;
+    };
+    api.prevent_close();
+    if shutdown::is_exiting() {
+        return;
+    }
+    if TRAY_ACTIVE.load(Ordering::SeqCst) {
+        let _ = window.hide();
+        log::info!("Window hidden to tray; background bridging continues.");
+    } else {
+        shutdown::request_exit(window.app_handle().clone(), 0);
+    }
+}
+
 /// Quits the application through the regular exit path.
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
@@ -415,8 +497,9 @@ pub fn run() {
             // that may load late, fail to load, or (with the tray active) never
             // be shown at all — an app started with `--minimized` bridges cards
             // from the tray with no window in sight. Tauri calls setup() exactly
-            // once, which is also why none of the subsystems below need their
-            // own duplicate-spawn latch any more.
+            // once. The running latches the monitors still keep guard against a
+            // supervisor restart or a `resume()` overlapping a live loop, not
+            // against this call.
             //
             // Another instance (a headless run) already serves the cards: the
             // window only says so, with no backend and no tray, so closing it
@@ -462,94 +545,13 @@ pub fn run() {
                 }
 
                 let front_app_handle = app_handle.clone();
-
-                // The backend is already running (started in setup()); this
-                // event only replays current state into a freshly loaded
-                // webview — at startup, and again after every reload or dev
-                // hot-reload.
                 window.listen("frontend-loaded", move |event: tauri::Event| {
-                    // ── Per-(re)load: replay current state to the fresh frontend ──
                     log::debug!("frontend-loaded: payload={:?}", event.payload());
-
-                    // No backend in this process: nothing to replay but why.
-                    if held_elsewhere {
-                        global_app_handle::emit_notification_event(
-                            "global-notification",
-                            global_app_handle::NotificationPayload {
-                                notification_type: "another_instance".to_string(),
-                                message: instance::HELD_ELSEWHERE_MESSAGE.to_string(),
-                            },
-                        );
-                        return;
-                    }
-
-                    match config::emit_global_config_server(&front_app_handle) {
-                        Ok(_) => log::debug!("Global config server emitted successfully."),
-                        Err(e) => log::error!("Failed to emit global config server: {:?}", e),
-                    }
-
-                    // Card list for the SmartCardList component.
-                    config::emit_all_card_configs();
-
-                    // Last known rack state: the rack monitor runs independently
-                    // and may have reported the rack before the frontend subscribed.
-                    global_app_handle::emit_current_rack_state();
-
-                    // Last known app connection status: the connection task
-                    // starts before the webview and its first ONLINE emit may
-                    // have fired with no listener.
-                    global_app_handle::emit_current_app_connection();
-
-                    // A card list conflict raised before the webview listened.
-                    cards_sync::emit_current();
-
-                    // Notifications raised before the webview listened.
-                    logger::replay_access_warning();
-                    com_port::replay_port_busy();
-
-                    // A continuous slot blink is stopped by its dialog, which
-                    // went with the previous page.
-                    com_port::stop_all_slot_blinks();
-
-                    // Still running on an empty config (the startup load
-                    // failed): say so again, and retry the load right away —
-                    // the user is at the window now, possibly having just
-                    // granted the access the startup lacked.
-                    config::replay_access_warning();
-                    if !config::is_initialized() {
-                        CONFIG_RETRY_KICK.notify_one();
-                    }
-                    async_runtime::spawn(updater::replay_pending_update());
-
-                    // Last reported reader states first: the rescan below skips
-                    // cards whose session is already running.
-                    global_app_handle::emit_current_reader_states();
-
-                    // The PCSC monitor only emits on card-state CHANGES; a rescan
-                    // from UNAWARE re-reports every present card through the
-                    // normal pipeline, so the view converges on the real state.
-                    smart_card::request_rescan();
+                    replay_state_to_frontend(&front_app_handle, held_elsewhere);
                 });
 
-                // With an active tray, the close button only hides the window
-                // and the APDU bridge keeps working. An actual quit is
-                // deferred while asynchronous preparation shows progress.
-                // Without a tray, closing the window starts that preparation.
                 let close_window = window.clone();
-                window.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { api, .. } = event {
-                        if shutdown::is_exiting() {
-                            api.prevent_close();
-                        } else if TRAY_ACTIVE.load(Ordering::SeqCst) {
-                            api.prevent_close();
-                            let _ = close_window.hide();
-                            log::info!("Window hidden to tray; background bridging continues.");
-                        } else {
-                            api.prevent_close();
-                            shutdown::request_exit(close_window.app_handle().clone(), 0);
-                        }
-                    }
-                });
+                window.on_window_event(move |event| on_main_window_event(&close_window, event));
             }
 
             Ok(())
@@ -559,7 +561,7 @@ pub fn run() {
             config::update_server,          // update server config from the frontend
             credentials::apply_credentials, // authentication switch + credentials from the dialogs
             debug_log::set_debug_log,       // extended debug log switch from the settings dialog
-            config::update_theme,           // persist theme from the header button
+            config::update_theme,           // persist theme from the settings dialog
             config::remove_card,            // remove card from config
             cards_sync::resolve_cards_sync, // card list conflict: take the server copy or keep the local one
             smart_card::manual_sync_cards,  // manual sync cards from the frontend

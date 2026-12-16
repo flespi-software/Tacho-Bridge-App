@@ -4,7 +4,7 @@ version = "0.8.4-beta.5"
 description = "Tachograph authentication application"
 authors = ["Shatilo Evgeny"]
 license = ""
-repository = "https://git.gurtam.net/shev/flespi_tca"
+repository = "https://github.com/flespi-software/Tacho-Bridge-App"
 edition = "2021"
 rust-version = "1.89.0"
 # Pin the app binary so `cargo run` / `tauri dev` always select it even when

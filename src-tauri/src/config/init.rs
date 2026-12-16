@@ -291,12 +291,12 @@ mod tests {
     #[test]
     fn salvage_keeps_the_server_block_around_a_mistyped_field() {
         let config = salvage_config(
-            "ident: TBA0000000000001\nserver:\n  host: mqtt.flespi.io:8883\n  auth_enabled: yes\n  username: token\n  password: 123456\ncards: 5\n",
+            "ident: TBA0000000000001\nserver:\n  host: mqtt.flespi.io:8883\n  auth_enabled: yes\n  username: tba-user\n  password: 123456\ncards: 5\n",
         );
         let server = config.server.unwrap();
         assert_eq!(server.host, "mqtt.flespi.io:8883");
         assert_eq!(server.auth_enabled, None);
-        assert_eq!(server.username.as_deref(), Some("token"));
+        assert_eq!(server.username.as_deref(), Some("tba-user"));
         assert_eq!(server.password.as_deref(), Some("123456"));
         assert_eq!(config.ident.as_deref(), Some("TBA0000000000001"));
         assert!(salvage_config("server:\n  auth_enabled: true\n")

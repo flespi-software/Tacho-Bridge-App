@@ -538,7 +538,8 @@ fn on_rack_connected(rack: &RackInfo, port: Box<dyn SerialPort>) {
         log::info!("RACK | phase=ready status=skipped reason=app_shutdown");
         return;
     }
-    // vid/pid logged for data collection only — matching is by product string.
+    // vid/pid logged: they say which chip a rack carries when its strings
+    // differ between platforms.
     log::info!(
         "RACK | phase=discovery status=found port={} serial={} manufacturer={} product={} vid={:#06x} pid={:#06x}",
         rack.port_name,
@@ -625,7 +626,7 @@ fn announce_rack_disconnected(rack: &RackInfo) {
 /// `MONITOR_RUNNING`).
 pub async fn rack_connection() {
     loop {
-        // Ignore duplicate spawns from repeated `frontend-loaded` events.
+        // A supervisor restart or `resume()` while a monitor still runs.
         if MONITOR_RUNNING.swap(true, Ordering::SeqCst) {
             log::debug!("RACK | phase=rack_connection status=already_running");
             return;
@@ -692,6 +693,80 @@ fn dead_reopen_pause(reopens: u32) -> std::time::Duration {
         .min(DEAD_REOPEN_BACKOFF_MAX)
 }
 
+/// Whether the dead handle of rack `id` is reopened now, which is then
+/// counted; false while the backoff after its previous reopen runs.
+fn dead_reopen_due(
+    dead_reopens: &mut HashMap<String, DeadReopens>,
+    id: &str,
+    port_name: &str,
+) -> bool {
+    let now = std::time::Instant::now();
+    let reopens = dead_reopens.entry(id.to_string()).or_insert(DeadReopens {
+        count: 0,
+        last: now,
+    });
+    let since = now.saturating_duration_since(reopens.last);
+    if reopens.count > 0 && since >= DEAD_REOPEN_BACKOFF_RESET {
+        reopens.count = 0;
+    }
+    if reopens.count > 0 && since < reopens.pause() {
+        log::debug!(
+            "RACK {} | phase=presence status=port_dead action=reopen_deferred reopens={} wait_ms={}",
+            id,
+            reopens.count,
+            (reopens.pause() - since).as_millis()
+        );
+        return false;
+    }
+    reopens.count = reopens.count.saturating_add(1);
+    reopens.last = now;
+    log::warn!(
+        "RACK {} | phase=presence status=port_dead failed_ops={} action=reopen reopens={} port={}",
+        id,
+        PORT_DEAD_AFTER_FAILED_OPS,
+        reopens.count,
+        port_name
+    );
+    true
+}
+
+/// Disconnects the racks of `current` that the scan did not find. A device
+/// swapped under the same rack id cannot happen (the id derives from the
+/// serial); a port rename keeps the id and is handled as a changed rack. A
+/// rack is declared gone only after `MISSING_SCANS_BEFORE_GONE` scans in a
+/// row missed it.
+fn drop_gone_racks(
+    current: &mut HashMap<String, RackInfo>,
+    found: &HashMap<String, RackInfo>,
+    missing: &mut HashMap<String, u32>,
+    dead_reopens: &mut HashMap<String, DeadReopens>,
+) {
+    missing.retain(|id, _| current.contains_key(id) && !found.contains_key(id));
+    let gone: Vec<String> = current
+        .keys()
+        .filter(|id| !found.contains_key(*id))
+        .cloned()
+        .collect();
+    for id in gone {
+        let misses = missing.entry(id.clone()).or_insert(0);
+        *misses += 1;
+        if *misses < MISSING_SCANS_BEFORE_GONE {
+            log::info!(
+                "RACK {} | phase=presence status=missing scans={} need={}",
+                id,
+                misses,
+                MISSING_SCANS_BEFORE_GONE
+            );
+            continue;
+        }
+        missing.remove(&id);
+        dead_reopens.remove(&id);
+        if let Some(prev) = current.remove(&id) {
+            on_rack_disconnected(&prev);
+        }
+    }
+}
+
 /// The monitor itself; returns only when the app is shutting down.
 async fn monitor_loop() {
     log::info!(
@@ -753,34 +828,7 @@ async fn monitor_loop() {
             .map(|rack| (rack.rack_id(), rack))
             .collect();
 
-        // Disappeared racks. A device swapped under the same rack id cannot
-        // happen (the id derives from the serial); a port rename keeps the id
-        // and lands in the "changed" branch below. Declared gone only after
-        // `MISSING_SCANS_BEFORE_GONE` scans in a row missed it.
-        missing.retain(|id, _| current.contains_key(id) && !found.contains_key(id));
-        let gone: Vec<String> = current
-            .keys()
-            .filter(|id| !found.contains_key(*id))
-            .cloned()
-            .collect();
-        for id in gone {
-            let misses = missing.entry(id.clone()).or_insert(0);
-            *misses += 1;
-            if *misses < MISSING_SCANS_BEFORE_GONE {
-                log::info!(
-                    "RACK {} | phase=presence status=missing scans={} need={}",
-                    id,
-                    misses,
-                    MISSING_SCANS_BEFORE_GONE
-                );
-                continue;
-            }
-            missing.remove(&id);
-            dead_reopens.remove(&id);
-            if let Some(prev) = current.remove(&id) {
-                on_rack_disconnected(&prev);
-            }
-        }
+        drop_gone_racks(&mut current, &found, &mut missing, &mut dead_reopens);
 
         for (id, rack) in &found {
             // A rack we hold as connected but that is not linked any more (a
@@ -795,37 +843,9 @@ async fn monitor_loop() {
             // it exactly like a renamed port — unless it was reopened for the
             // same reason only a moment ago (see `DEAD_REOPEN_BACKOFF_*`).
             let prev = prev.map(|prev| {
-                if !port_handle_is_dead(id) {
-                    return (prev, false);
-                }
-                let now = std::time::Instant::now();
-                let reopens = dead_reopens.entry(id.clone()).or_insert(DeadReopens {
-                    count: 0,
-                    last: now,
-                });
-                let since = now.saturating_duration_since(reopens.last);
-                if reopens.count > 0 && since >= DEAD_REOPEN_BACKOFF_RESET {
-                    reopens.count = 0;
-                }
-                if reopens.count > 0 && since < reopens.pause() {
-                    log::debug!(
-                        "RACK {} | phase=presence status=port_dead action=reopen_deferred reopens={} wait_ms={}",
-                        id,
-                        reopens.count,
-                        (reopens.pause() - since).as_millis()
-                    );
-                    return (prev, false);
-                }
-                reopens.count = reopens.count.saturating_add(1);
-                reopens.last = now;
-                log::warn!(
-                    "RACK {} | phase=presence status=port_dead failed_ops={} action=reopen reopens={} port={}",
-                    id,
-                    PORT_DEAD_AFTER_FAILED_OPS,
-                    reopens.count,
-                    prev.port_name
-                );
-                (prev, true)
+                let dead = port_handle_is_dead(id)
+                    && dead_reopen_due(&mut dead_reopens, id, &prev.port_name);
+                (prev, dead)
             });
             match prev {
                 // Newly appeared.
@@ -961,6 +981,15 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dead_handle_reopened_a_moment_ago_waits_for_its_backoff() {
+        let mut reopens = HashMap::new();
+        assert!(dead_reopen_due(&mut reopens, "R1", "/dev/ttyUSB0"));
+        assert!(!dead_reopen_due(&mut reopens, "R1", "/dev/ttyUSB0"));
+        // another rack has its own backoff
+        assert!(dead_reopen_due(&mut reopens, "R2", "/dev/ttyUSB1"));
+    }
 
     #[test]
     fn dead_reopen_pause_doubles_up_to_the_cap() {

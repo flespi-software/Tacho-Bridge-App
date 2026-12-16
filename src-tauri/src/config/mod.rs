@@ -25,6 +25,8 @@
 //! - `cards` — card entry writers and the card list replay to the frontend
 //! - `settings` — server, credentials, theme and debug-window writers, and
 //!   the `global-config-server` event
+//! - `sync` — the synchronized part of the card list, the synchronization
+//!   state, and the replacement of the local list by the server copy
 
 mod cache;
 mod cards;

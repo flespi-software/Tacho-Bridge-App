@@ -12,6 +12,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 
 const PKG = 'package.json';
+const PKG_LOCK = 'package-lock.json';
 const TAURI_CONF = 'src-tauri/tauri.conf.json';
 const CARGO_TOML = 'src-tauri/Cargo.toml';
 const CARGO_LOCK = 'src-tauri/Cargo.lock';
@@ -37,8 +38,23 @@ const replaceOnce = (file, re, replacement) => {
   writeFileSync(file, text.replace(re, replacement));
 };
 
+// Replaces every match of the global `re`, which must match exactly `count` times.
+const replaceCount = (file, re, replacement, count) => {
+  const text = readFileSync(file, 'utf8');
+  const found = text.match(re)?.length ?? 0;
+  if (found !== count) throw new Error(`${file}: ${found} version matches, ${count} expected`);
+  writeFileSync(file, text.replace(re, replacement));
+};
+
 const esc = current.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 replaceOnce(PKG, new RegExp(`("version":\\s*")${esc}(")`), `$1${next}$2`);
+// The lock file names the app twice: at its root and as its root package.
+replaceCount(
+  PKG_LOCK,
+  new RegExp(`("name": "tacho-bridge-application",\\s*"version":\\s*")${esc}(")`, 'g'),
+  `$1${next}$2`,
+  2,
+);
 replaceOnce(TAURI_CONF, new RegExp(`("version":\\s*")${esc}(")`), `$1${next}$2`);
 replaceOnce(CARGO_TOML, new RegExp(`(^version = ")${esc}(")`, 'm'), `$1${next}$2`);
 replaceOnce(

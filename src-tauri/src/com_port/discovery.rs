@@ -28,11 +28,11 @@ use crate::global_app_handle::{emit_notification_event, NotificationPayload, Rac
 #[derive(Debug)]
 pub(super) struct DeviceProfile {
     /// USB product string the device advertises via its own descriptors.
-    /// Combined with `brand_marker`, this identifies a supported device. We
-    /// deliberately do NOT match on USB vid/pid — those belong to the
-    /// underlying USB-serial chip (shared across many unrelated adapters and
-    /// liable to change between hardware revisions). vid/pid are only read and
-    /// logged, to collect data for now.
+    /// Combined with `brand_marker`, this identifies a supported device. The
+    /// USB vid/pid alone identify nothing: they belong to the USB-serial chip,
+    /// shared across many unrelated adapters and liable to change between
+    /// hardware revisions. They are matched only in the last resort, together
+    /// with the serial scheme (see `fallback_vid`).
     product: &'static str,
     /// Substring (case-insensitive) the manufacturer string must contain for
     /// the device to be treated as supported.
@@ -102,8 +102,8 @@ fn build_rack_id(serial: Option<&str>) -> String {
     }
 }
 
-/// Details of a discovered rack device, for logging and later use. `vid`/`pid`
-/// are kept only for logging/data collection — they are not used for matching.
+/// Details of a discovered rack device. `vid`/`pid` are logged, and matched
+/// only by the last-resort chip identity (`collect_by_chip_identity`).
 #[derive(Clone, Debug)]
 pub(super) struct RackInfo {
     pub(super) port_name: String,

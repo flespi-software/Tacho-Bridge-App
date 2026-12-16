@@ -226,13 +226,13 @@ mod tests {
         // Hand-edited credentials survive a save/load cycle.
         let mut cfg = sample_config();
         if let Some(server) = cfg.server.as_mut() {
-            server.username = Some("FlespiToken".to_string());
+            server.username = Some("tba-user".to_string());
             server.password = Some("secret".to_string());
         }
         save_config(&path, &cfg).expect("save with credentials");
         let loaded = load_config(&path).expect("load with credentials");
         let server = loaded.server.expect("server section");
-        assert_eq!(server.username.as_deref(), Some("FlespiToken"));
+        assert_eq!(server.username.as_deref(), Some("tba-user"));
         assert_eq!(server.password.as_deref(), Some("secret"));
 
         let _ = fs::remove_dir_all(&dir);

@@ -17,8 +17,9 @@ use super::{
     SERIAL_ERR_TRANSACTION_EXPIRED,
 };
 
-/// Longest wait for the port behind the other operations of the same rack.
-/// Kept under the MQTT keep-alive of the waiting session (see `MQTT_KEEP_ALIVE_SECS` in `mqtt::client`).
+/// Longest wait for the port behind the other operations of the same rack:
+/// past it the request is answered with `SERIAL_ERR_QUEUE_TIMEOUT`. No longer
+/// than the MQTT keep-alive (`MQTT_KEEP_ALIVE_SECS` in `mqtt::client`).
 const SERIAL_QUEUE_WAIT_MAX: Duration = Duration::from_secs(60);
 
 /// Time left to the retained operation an exchange runs under; `NONE` for a plain operation.

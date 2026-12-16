@@ -1,14 +1,14 @@
-// Passive APDU sniffer.
-//
-// TBA is a transparent proxy between flespi (VU role) and the smart card.
-// After Gen1 mutual authentication the VU wraps every APDU in Secure Messaging
-// (CLA=0C), but for tachograph cards the SM wrapper uses DO'81 (plain value) +
-// DO'8E (MAC) — no DO'87 (encrypted value). That means the file content flows
-// through TBA in cleartext; only integrity is protected.
-//
-// This module observes (CAPDU, RAPDU) pairs and, when a READ BINARY response
-// arrives for a previously-SELECTed EF we recognise (0520 EF_Identification,
-// 0501 EF_Application_Identification), decodes and logs the parsed fields.
+//! Passive APDU sniffer.
+//!
+//! TBA is a transparent proxy between flespi (VU role) and the smart card.
+//! After Gen1 mutual authentication the VU wraps every APDU in Secure Messaging
+//! (CLA=0C), but for tachograph cards the SM wrapper uses DO'81 (plain value) +
+//! DO'8E (MAC) — no DO'87 (encrypted value). That means the file content flows
+//! through TBA in cleartext; only integrity is protected.
+//!
+//! This module observes (CAPDU, RAPDU) pairs and, when a READ BINARY response
+//! arrives for a previously-SELECTed EF we recognise (0520 EF_Identification,
+//! 0501 EF_Application_Identification), decodes and logs the parsed fields.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -654,8 +654,6 @@ fn time_real(b: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    /// A CardConfig with every sniffed field empty — the starting point for the
-    /// `set_if_changed` / `version_is_higher` cases below.
     /// Serializes the tests that use the shared state map (one of them empties it).
     static STATE_TESTS: Mutex<()> = Mutex::new(());
 
@@ -663,6 +661,8 @@ mod tests {
         crate::lock(&STATE_TESTS)
     }
 
+    /// A CardConfig with every sniffed field empty — the starting point for the
+    /// `set_if_changed` / `version_is_higher` cases below.
     fn blank_card() -> CardConfig {
         CardConfig {
             iccid: "0123456789ABCDEF".to_string(),

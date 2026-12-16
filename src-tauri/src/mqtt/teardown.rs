@@ -52,9 +52,9 @@ pub async fn shutdown_connections(cards: Vec<ProcessingCard>, reason: &str) {
     // Tasks that ended or were aborted, kept for the handle-close wait below.
     let mut ended: Vec<ProcessingCard> = Vec::with_capacity(cards.len());
     for card in cards {
-        // Single choke point every removal path goes through: drop the card's
-        // sniffer state here so no path (e.g. physical card extraction) leaks
-        // an entry in the sniffer's global map. No-op when absent.
+        // Every removal of a pool entry ends here: drop the card's sniffer
+        // state so no path (e.g. physical card extraction) leaks an entry in
+        // the sniffer's global map. No-op when absent.
         crate::apdu_sniffer::forget(&card.client_id);
         // Same choke point for the refusal of the server: it belongs to the session that ends here.
         crate::global_app_handle::set_card_problem(&card.client_id, None);
@@ -175,12 +175,9 @@ pub async fn remove_connections(client_ids: Vec<String>) {
                 .iter()
                 .position(|card| card.client_id == client_id)
             {
+                // Its sniffer state goes in `shutdown_connections`.
                 let card = task_pool.remove(index);
                 card.retire();
-
-                // Drop any APDU sniffer state we accumulated for this client so the
-                // global HashMap does not grow without bound across reconnects.
-                crate::apdu_sniffer::forget(&card.client_id);
 
                 log::debug!(
                     "TASK_POOL: Connection scheduled for shutdown for client_id: {}, reader: {}, atr: {}",

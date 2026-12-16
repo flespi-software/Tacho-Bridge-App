@@ -176,7 +176,10 @@ pub(super) enum ReadMode<'a> {
     Shutdown(Option<&'a ReplyComplete>),
 }
 
-/// Only the final indicator cleanup may read after normal traffic was stopped.
+/// Reads one reply, starting from the bytes in `carry`: waits up to
+/// `first_wait` for its first byte (not when `carry` holds some already), then
+/// ends it after `idle` of silence or at `deadline`. Only `ReadMode::Shutdown`,
+/// the final indicator cleanup, reads after normal traffic was stopped.
 pub(super) fn read_reply_inner(
     port: &mut Box<dyn SerialPort>,
     carry: Vec<u8>,
