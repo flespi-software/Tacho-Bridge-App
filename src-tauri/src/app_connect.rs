@@ -3,30 +3,22 @@
 //! connections of `mqtt`.
 
 // ───── Std Lib ─────
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration; // For specifying time durations.
-
-// ───── MQTT Client Library (rumqttc) ─────
-use rumqttc::v5::mqttbytes::v5::Publish;
-use rumqttc::v5::{AsyncClient, Event, Incoming}; // Core MQTT event types.
+use std::ops::ControlFlow;
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
-// ───── Smart Card ─────
-use crate::smart_card::TASK_POOL; // Task pool for managing MQTT connections.
-
-// ───── Tauri ─────
-use tauri::async_runtime::{self, JoinHandle}; // Async runtime and task join handles for Tauri apps.
-
-// ───── Serialization ─────
-use serde_json::Value; // For working with JSON data structures.
+// ───── External Crates ─────
+use rumqttc::v5::mqttbytes::v5::Publish;
+use rumqttc::v5::{AsyncClient, ConnectionError, Event, EventLoop, Incoming};
+use serde_json::Value;
+use tauri::async_runtime::{self, JoinHandle};
 
 // ───── Local Modules ─────
-use crate::backoff::Backoff;
-use crate::config::get_from_cache; // Function to get data from cache for syncing server data.
-use crate::config::split_host_to_parts; // Function to split the host into parts for MQTT connection.
-use crate::config::CacheSection; // Enum for cache sections for getting data from cache.
-use crate::global_app_handle::app_emit_event; // Emits app connection status to the frontend.
-use crate::smart_card::ProcessingCard;
+use crate::backoff::LinkState;
+use crate::config::{get_from_cache, split_host_to_parts, CacheSection};
+use crate::global_app_handle::app_emit_event;
+use crate::smart_card::{ProcessingCard, TASK_POOL};
 
 /// Session id of the app connection currently in charge. A replaced loop can
 /// still be alive for a moment (its shutdown is detached and may race its own
@@ -145,214 +137,28 @@ pub async fn app_connection() {
         ));
     }
 
-    //////////////////////////////////////////////////
-    //  Create a new client ID for the MQTT connection
-    //////////////////////////////////////////////////
     log::info!(
         "[CONN] phase=connect_attempt status=initialized client_id={} host={}:{}",
         client_id,
         host,
         port
     );
-    let (mqtt_client, mut eventloop) =
-        crate::mqtt::build_mqtt_client(client_id.clone(), &host, port);
+    let (mqtt_client, eventloop) = crate::mqtt::build_mqtt_client(client_id.clone(), &host, port);
     // The racks publish through the app connection (`rack/<id>/...`): hand
     // them the new client right away, so a rack linking before the first
     // CONNACK queues its report into the right connection.
     crate::com_port::register_app_client(&mqtt_client);
-    let mqtt_client_cloned = mqtt_client.clone();
-    let mqtt_client_for_task = mqtt_client.clone();
-    let log_header: String = format!("{} |", client_id);
-    let client_id_for_task = client_id.clone();
+    let log_header = format!("{} |", client_id);
 
-    // create async task for the mqtt client
     let panic_header = log_header.clone();
-    let event_loop = async move {
-        let mut is_online = false;
-        let mut backoff = Backoff::new();
-        // Consecutive closes without a CONNACK (see `REFUSED_CLOSES_TO_REPORT`).
-        let mut closed_in_a_row: u32 = 0;
-
-        log::info!("{} [CONN] phase=eventloop status=started", log_header);
-
-        loop {
-            match crate::mqtt::poll_bounded(&mut eventloop).await {
-                Ok(notification) => {
-                    if !is_current_app_session(session_id) {
-                        // Replaced: the successor owns the broker session, the
-                        // racks' client and the UI status, so nothing here is
-                        // acted on. Keep polling until the detached shutdown's
-                        // DISCONNECT is flushed — unless this loop has just
-                        // won a CONNECT, which would take the session over
-                        // from its successor: drop it right away then.
-                        match notification {
-                            Event::Outgoing(rumqttc::Outgoing::Disconnect)
-                            | Event::Incoming(Incoming::ConnAck(..)) => {
-                                log::info!(
-                                    "{} [CONN] phase=shutdown status=superseded",
-                                    log_header
-                                );
-                                break;
-                            }
-                            _ => continue,
-                        }
-                    }
-                    if !is_online {
-                        is_online = true;
-                        closed_in_a_row = 0;
-                        // Successful poll: the backoff resets once the link holds.
-                        backoff.connected();
-                        log::info!(
-                            "{} [CONN] state=OFFLINE->ONLINE cause=eventloop_poll_ok",
-                            log_header
-                        );
-                        app_emit_event(true);
-                    }
-
-                    // A publish payload is never logged, not even at trace: it
-                    // carries rack envelopes and the `set_credentials` password.
-                    match &notification {
-                        Event::Incoming(Incoming::Publish(publish)) => log::trace!(
-                            "App {} Notification: publish topic={:?} bytes={}",
-                            log_header,
-                            publish.topic,
-                            publish.payload.len()
-                        ),
-                        other => log::trace!("App {} Notification: {:?}", log_header, other),
-                    }
-
-                    match notification {
-                        Event::Incoming(Incoming::Publish(publish)) => {
-                            // Server input is handled inline in this loop, and
-                            // nothing restarts the loop: a panic must cost that
-                            // one message, not the connection.
-                            let handled = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                                handle_publish(&mqtt_client_for_task, &log_header, &publish)
-                            }));
-                            if handled.is_err() {
-                                log::error!(
-                                    "{} [MQTT] status=publish_handler_panicked",
-                                    log_header
-                                );
-                            }
-                        }
-                        Event::Incoming(Incoming::ConnAck(..)) => {
-                            // The OFFLINE->ONLINE transition is already logged
-                            // at info; CONNACK itself is a detail.
-                            log::debug!("{} [CONN] event=CONNACK status=received", log_header);
-                            // One-shot settings report per established connection.
-                            // Spawned, never awaited here: publish() parks when the
-                            // client's bounded request channel is full (e.g. log-upload
-                            // chunks buffered during a network blip), and that channel
-                            // is drained only by the poll() this loop must return to —
-                            // awaiting would deadlock the connection permanently.
-                            let client = mqtt_client_for_task.clone();
-                            let header = log_header.clone();
-                            // Before the report: its `sync` key is what a
-                            // synchronizing server answers.
-                            crate::cards_sync::on_app_connack();
-                            async_runtime::spawn(async move {
-                                crate::commands_settings::publish_settings_report(&client, &header)
-                                    .await;
-                            });
-                            // The server runs a fresh instance per connection:
-                            // every linked rack is announced again (`link up`)
-                            // so its discovery restarts. Spawned inside, for
-                            // the same reason as the settings report.
-                            crate::com_port::on_app_connack(&mqtt_client_for_task);
-                        }
-                        Event::Outgoing(rumqttc::Outgoing::Disconnect) => {
-                            // graceful teardown: the DISCONNECT packet is already flushed to the
-                            // socket, so exit instead of letting the loop treat the closing
-                            // connection as a network failure and reconnect
-                            log::info!(
-                                "{} [CONN] phase=shutdown status=disconnect_sent",
-                                log_header
-                            );
-                            if is_current_app_session(session_id) {
-                                // Closed without a successor (yet): the racks
-                                // must hold their reports, and the UI must
-                                // not show a closed link as online.
-                                crate::com_port::on_app_offline();
-                                crate::cards_sync::on_app_offline();
-                                if is_online {
-                                    app_emit_event(false);
-                                }
-                            }
-                            break;
-                        }
-                        _ => {} // This handles any other events that you haven't explicitly matched above
-                    }
-                }
-                Err(e) => {
-                    if !is_current_app_session(session_id) {
-                        // A replaced connection has nothing to reconnect for.
-                        log::info!(
-                            "{} [CONN] phase=shutdown status=superseded err={}",
-                            log_header,
-                            e
-                        );
-                        break;
-                    }
-                    let transition = if is_online {
-                        "ONLINE->OFFLINE"
-                    } else {
-                        "OFFLINE"
-                    };
-                    // The cached status too: a manual reconnect replaces an
-                    // online connection without an offline report, and this
-                    // fresh loop has never been online — the UI would keep
-                    // showing the old "online" through every failed retry.
-                    if is_online || crate::global_app_handle::get_app_connection_status() {
-                        is_online = false;
-                        app_emit_event(false);
-                    }
-                    // The racks publish through this connection: hold their
-                    // reports until the next CONNACK, which announces them all.
-                    crate::com_port::on_app_offline();
-                    crate::cards_sync::on_app_offline();
-
-                    // One line per failed poll: kind + retry delay; full error
-                    // details only for genuinely unexpected failures.
-                    let mut reconnect_delay_secs = backoff.failed();
-                    // Closed with no CONNACK on an attempt that never got
-                    // online: the server turned the CONNECT down.
-                    let dropped = transition == "OFFLINE" && crate::mqtt::is_closed_by_server(&e);
-                    closed_in_a_row = if dropped {
-                        closed_in_a_row.saturating_add(1)
-                    } else {
-                        0
-                    };
-                    if closed_in_a_row >= REFUSED_CLOSES_TO_REPORT {
-                        crate::mqtt::report_app_refused(&log_header, "closed_without_connack");
-                    }
-                    if dropped || crate::mqtt::is_refusal(&e) {
-                        // The server answers at once and the fix is made on
-                        // it (the device of this ident): notice it promptly.
-                        reconnect_delay_secs = reconnect_delay_secs.min(REFUSED_RETRY_MAX_SECS);
-                    } else {
-                        // The server is not reached at all: an earlier
-                        // refusal says nothing about it any more.
-                        crate::global_app_handle::app_refusal_over();
-                    }
-                    crate::mqtt::log_connection_failure(
-                        crate::mqtt::Link::App,
-                        &log_header,
-                        "CONN",
-                        transition,
-                        &e,
-                        reconnect_delay_secs,
-                    );
-
-                    tokio::time::sleep(Duration::from_secs(reconnect_delay_secs)).await;
-                    // Replaced during the sleep: a reconnect would kick its successor.
-                    if !is_current_app_session(session_id) {
-                        break;
-                    }
-                }
-            }
-        }
-    };
+    let event_loop = AppSession {
+        session_id,
+        log_header,
+        client: mqtt_client.clone(),
+        link: LinkState::new(),
+        closed_in_a_row: 0,
+    }
+    .run(eventloop);
     // Nothing else restarts this loop (it is not under `supervise`: a reconnect
     // replaces it through this very function), and only the publish handler
     // above has its own catch_unwind — a panic in the CONNACK/offline rack
@@ -365,30 +171,223 @@ pub async fn app_connection() {
         }
     });
 
+    log::info!(
+        "[CONN] phase=task_pool status=registered client_id={} pool_size={}",
+        client_id,
+        task_pool.len() + 1
+    );
     task_pool.push(ProcessingCard {
         client_id,
         session_id,
         reader_name: None,
         atr: None,
-        mqtt_client: mqtt_client_cloned,
+        mqtt_client,
         task_handle: handle,
         retired: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
 
-    log::info!(
-        "[CONN] phase=task_pool status=registered client_id={} pool_size={}",
-        client_id_for_task,
-        task_pool.len()
-    );
+    crate::smart_card::log_task_pool(&task_pool);
+}
 
-    for (i, card) in task_pool.iter().enumerate() {
-        log::debug!(
-            "TASK_POOL: [{}] Client ID: {}, Reader: {}, ATR: {}",
-            i,
-            card.client_id,
-            card.reader_name.as_deref().unwrap_or("unknown"),
-            card.atr.as_deref().unwrap_or("unknown"),
+/// One app connection loop (see `app_connection`), as its event handlers
+/// see it.
+struct AppSession {
+    session_id: u64,
+    log_header: String,
+    client: AsyncClient,
+    link: LinkState,
+    /// Consecutive closes without a CONNACK (see `REFUSED_CLOSES_TO_REPORT`).
+    closed_in_a_row: u32,
+}
+
+impl AppSession {
+    /// Polls the connection until it is closed or replaced.
+    async fn run(mut self, mut eventloop: EventLoop) {
+        log::info!("{} [CONN] phase=eventloop status=started", self.log_header);
+        loop {
+            let flow = match crate::mqtt::poll_bounded(&mut eventloop).await {
+                Ok(event) => self.on_event(event),
+                Err(e) => self.on_connection_error(e).await,
+            };
+            if flow.is_break() {
+                break;
+            }
+        }
+    }
+
+    /// Whether this loop is still the app connection in charge.
+    fn current(&self) -> bool {
+        is_current_app_session(self.session_id)
+    }
+
+    fn on_event(&mut self, event: Event) -> ControlFlow<()> {
+        if !self.current() {
+            return self.on_event_superseded(&event);
+        }
+        if self.link.up(&self.log_header, "CONN") {
+            self.closed_in_a_row = 0;
+            app_emit_event(true);
+        }
+
+        // A publish payload is never logged, not even at trace: it carries
+        // rack envelopes and the `set_credentials` password.
+        match &event {
+            Event::Incoming(Incoming::Publish(publish)) => log::trace!(
+                "App {} Notification: publish topic={:?} bytes={}",
+                self.log_header,
+                publish.topic,
+                publish.payload.len()
+            ),
+            other => log::trace!("App {} Notification: {:?}", self.log_header, other),
+        }
+
+        match event {
+            Event::Incoming(Incoming::Publish(publish)) => self.on_publish(&publish),
+            Event::Incoming(Incoming::ConnAck(..)) => self.on_connack(),
+            Event::Outgoing(rumqttc::Outgoing::Disconnect) => {
+                self.on_disconnect_sent();
+                return ControlFlow::Break(());
+            }
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// An event of a replaced loop. The successor owns the broker session,
+    /// the racks' client and the UI status, so nothing here is acted on. The
+    /// loop keeps polling until the detached shutdown's DISCONNECT is flushed,
+    /// and ends at once on a CONNACK it won: holding the session would take
+    /// it over from the successor.
+    fn on_event_superseded(&self, event: &Event) -> ControlFlow<()> {
+        match event {
+            Event::Outgoing(rumqttc::Outgoing::Disconnect)
+            | Event::Incoming(Incoming::ConnAck(..)) => {
+                log::info!(
+                    "{} [CONN] phase=shutdown status=superseded",
+                    self.log_header
+                );
+                ControlFlow::Break(())
+            }
+            _ => ControlFlow::Continue(()),
+        }
+    }
+
+    /// Server input, handled inline in this loop. Nothing restarts the loop:
+    /// a panic must cost that one message, not the connection.
+    fn on_publish(&self, publish: &Publish) {
+        let handled = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            handle_publish(&self.client, &self.log_header, publish)
+        }));
+        if handled.is_err() {
+            log::error!("{} [MQTT] status=publish_handler_panicked", self.log_header);
+        }
+    }
+
+    fn on_connack(&self) {
+        // The OFFLINE->ONLINE transition is already logged at info; CONNACK
+        // itself is a detail.
+        log::debug!("{} [CONN] event=CONNACK status=received", self.log_header);
+        // Before the report: its `sync` key is what a synchronizing server
+        // answers.
+        crate::cards_sync::on_app_connack();
+        // One-shot settings report per established connection. Spawned, never
+        // awaited here: publish() parks when the client's bounded request
+        // channel is full (e.g. log-upload chunks buffered during a network
+        // blip), and that channel is drained only by the poll() this loop
+        // must return to — awaiting would deadlock the connection permanently.
+        let client = self.client.clone();
+        let header = self.log_header.clone();
+        async_runtime::spawn(async move {
+            crate::commands_settings::publish_settings_report(&client, &header).await;
+        });
+        // The server runs a fresh instance per connection: every linked rack
+        // is announced again (`link up`) so its discovery restarts. Spawned
+        // inside, for the same reason as the settings report.
+        crate::com_port::on_app_connack(&self.client);
+    }
+
+    /// A graceful teardown: the DISCONNECT packet is already flushed to the
+    /// socket, so the loop ends instead of treating the closing connection as
+    /// a network failure and reconnecting.
+    fn on_disconnect_sent(&self) {
+        log::info!(
+            "{} [CONN] phase=shutdown status=disconnect_sent",
+            self.log_header
         );
+        if self.current() {
+            // Closed without a successor (yet): the racks must hold their
+            // reports, and the UI must not show a closed link as online.
+            crate::com_port::on_app_offline();
+            crate::cards_sync::on_app_offline();
+            if self.link.is_online() {
+                app_emit_event(false);
+            }
+        }
+    }
+
+    /// A failed poll: offline, then a reconnect after the backoff delay.
+    async fn on_connection_error(&mut self, e: ConnectionError) -> ControlFlow<()> {
+        if !self.current() {
+            // A replaced connection has nothing to reconnect for.
+            log::info!(
+                "{} [CONN] phase=shutdown status=superseded err={}",
+                self.log_header,
+                e
+            );
+            return ControlFlow::Break(());
+        }
+        let down = self.link.down();
+        // The cached status too: a manual reconnect replaces an online
+        // connection without an offline report, and this fresh loop has never
+        // been online — the UI would keep showing the old "online" through
+        // every failed retry.
+        if down.was_online || crate::global_app_handle::get_app_connection_status() {
+            app_emit_event(false);
+        }
+        // The racks publish through this connection: hold their reports until
+        // the next CONNACK, which announces them all.
+        crate::com_port::on_app_offline();
+        crate::cards_sync::on_app_offline();
+
+        let mut retry_in_secs = down.retry_in_secs;
+        // Closed with no CONNACK on an attempt that never got online: the
+        // server turned the CONNECT down.
+        let dropped = !down.was_online && crate::mqtt::is_closed_by_server(&e);
+        self.closed_in_a_row = if dropped {
+            self.closed_in_a_row.saturating_add(1)
+        } else {
+            0
+        };
+        if self.closed_in_a_row >= REFUSED_CLOSES_TO_REPORT {
+            crate::mqtt::report_app_refused(&self.log_header, "closed_without_connack");
+        }
+        if dropped || crate::mqtt::is_refusal(&e) {
+            // The server answers at once and the fix is made on it (the
+            // device of this ident): notice it promptly.
+            retry_in_secs = retry_in_secs.min(REFUSED_RETRY_MAX_SECS);
+        } else {
+            // The server is not reached at all: an earlier refusal says
+            // nothing about it any more.
+            crate::global_app_handle::app_refusal_over();
+        }
+        // One line per failed poll: kind + retry delay; full error details
+        // only for genuinely unexpected failures.
+        crate::mqtt::log_connection_failure(
+            crate::mqtt::Link::App,
+            &self.log_header,
+            "CONN",
+            down.transition(),
+            &e,
+            retry_in_secs,
+        );
+
+        tokio::time::sleep(Duration::from_secs(retry_in_secs)).await;
+        // Replaced during the sleep: a reconnect would kick its successor.
+        if self.current() {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
     }
 }
 

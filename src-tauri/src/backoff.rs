@@ -65,6 +65,71 @@ impl Backoff {
     }
 }
 
+/// The online state of one MQTT connection loop and its reconnect schedule:
+/// every loop logs the same transitions and backs off the same way.
+pub struct LinkState {
+    online: bool,
+    backoff: Backoff,
+}
+
+/// A failed poll, as `LinkState::down` saw it.
+pub struct LinkDown {
+    /// The link was online until this failure.
+    pub was_online: bool,
+    /// The delay before the next attempt.
+    pub retry_in_secs: u64,
+}
+
+impl LinkDown {
+    /// The transition to log: `ONLINE->OFFLINE`, or `OFFLINE` for an attempt
+    /// that never got online.
+    pub fn transition(&self) -> &'static str {
+        if self.was_online {
+            "ONLINE->OFFLINE"
+        } else {
+            "OFFLINE"
+        }
+    }
+}
+
+impl LinkState {
+    pub fn new() -> Self {
+        Self {
+            online: false,
+            backoff: Backoff::new(),
+        }
+    }
+
+    pub fn is_online(&self) -> bool {
+        self.online
+    }
+
+    /// A poll succeeded. True when the link has just come up, which is then
+    /// logged under `scope`; the backoff resets once the link holds.
+    pub fn up(&mut self, log_header: &str, scope: &str) -> bool {
+        if self.online {
+            return false;
+        }
+        self.online = true;
+        self.backoff.connected();
+        log::info!(
+            "{} [{}] state=OFFLINE->ONLINE cause=eventloop_poll_ok",
+            log_header,
+            scope
+        );
+        true
+    }
+
+    /// A poll failed: the link is offline until the next successful one.
+    pub fn down(&mut self) -> LinkDown {
+        let was_online = std::mem::replace(&mut self.online, false);
+        LinkDown {
+            was_online,
+            retry_in_secs: self.backoff.failed(),
+        }
+    }
+}
+
 /// Spread of a reconnect delay, in percent of it, either way.
 const JITTER_PERCENT: u64 = 20;
 
@@ -95,6 +160,20 @@ fn jittered(delay: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_reports_coming_up_once_and_what_went_down() {
+        let mut link = LinkState::new();
+        let down = link.down();
+        assert!(!down.was_online);
+        assert_eq!(down.transition(), "OFFLINE");
+        assert!(link.up("test |", "CONN"));
+        assert!(!link.up("test |", "CONN"));
+        let down = link.down();
+        assert!(down.was_online);
+        assert_eq!(down.transition(), "ONLINE->OFFLINE");
+        assert!(down.retry_in_secs > 0);
+    }
 
     #[test]
     fn next_reconnect_delay_doubles_then_saturates() {

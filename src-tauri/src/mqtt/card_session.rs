@@ -26,7 +26,7 @@ use rumqttc::Outgoing;
 use serde_json::Value;
 use tauri::async_runtime::{self, JoinHandle};
 
-use crate::backoff::Backoff;
+use crate::backoff::LinkState;
 use crate::config::{get_from_cache, split_host_to_parts, CacheSection};
 use crate::global_app_handle::card_emit_event;
 use crate::smart_card::{
@@ -280,15 +280,7 @@ fn log_task_pool(task_pool: &[ProcessingCard]) {
         "MQTT task registered in TASK_POOL. Current size: {}",
         task_pool.len()
     );
-    for (i, card) in task_pool.iter().enumerate() {
-        log::debug!(
-            "TASK_POOL: [{}] Client ID: {}, Reader: {}, ATR: {}",
-            i,
-            card.client_id,
-            card.reader_name.as_deref().unwrap_or("unknown"),
-            card.atr.as_deref().unwrap_or("unknown"),
-        );
-    }
+    crate::smart_card::log_task_pool(task_pool);
 }
 
 /// The task of one reader card session (see the module docs).
@@ -305,8 +297,7 @@ struct CardSession {
     managed_card: ManagedCard,
     mqtt_client: AsyncClient,
 
-    is_online: bool,
-    backoff: Backoff,
+    link: LinkState,
     status_answers: StatusAnswers,
     /// Bumped on every CONNACK and connection loss: a retry scheduled on one
     /// connection must not close the next.
@@ -367,8 +358,7 @@ impl CardSession {
             atr,
             managed_card,
             mqtt_client,
-            is_online: false,
-            backoff: Backoff::new(),
+            link: LinkState::new(),
             status_answers: StatusAnswers::new(),
             connection: Arc::new(AtomicU64::new(0)),
             requery: Arc::new(AtomicBool::new(false)),
@@ -438,22 +428,12 @@ impl CardSession {
 
     /// A successful poll: the first one after a connect brings the card online.
     fn on_link_up(&mut self) {
-        if self.is_online {
-            return;
-        }
-        self.is_online = true;
-        // The backoff resets once the link holds.
-        self.backoff.connected();
         // Not for a retired session: one retired during the reconnect backoff
         // reconnects once more to flush its DISCONNECT, and must not resurrect
         // its removed row.
-        if !self.retired() {
+        if self.link.up(&self.log_header, "CONN") && !self.retired() {
             self.emit(Some(true), None);
         }
-        log::info!(
-            "{} [CONN] state=OFFLINE->ONLINE cause=eventloop_poll_ok",
-            self.log_header
-        );
     }
 
     async fn on_event(&mut self, event: Event) -> ControlFlow<()> {
@@ -588,27 +568,21 @@ impl CardSession {
         }
         self.emit(Some(false), None);
 
-        let transition = if self.is_online {
-            "ONLINE->OFFLINE"
-        } else {
-            "OFFLINE"
-        };
-        self.is_online = false;
+        let down = self.link.down();
         self.connection.fetch_add(1, Ordering::SeqCst);
 
         // One line per failed poll: kind + retry delay; full error details
         // only for genuinely unexpected failures.
-        let reconnect_delay_secs = self.backoff.failed();
         log_connection_failure(
             Link::Card,
             &self.log_header,
             "CONN",
-            transition,
+            down.transition(),
             &e,
-            reconnect_delay_secs,
+            down.retry_in_secs,
         );
 
-        tokio::time::sleep(Duration::from_secs(reconnect_delay_secs)).await;
+        tokio::time::sleep(Duration::from_secs(down.retry_in_secs)).await;
         // Retired during the sleep: a reconnect would kick its successor.
         if self.retired() {
             return ControlFlow::Break(());

@@ -10,10 +10,11 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tauri::async_runtime::{self, JoinHandle};
 
+use crate::backoff::LinkState;
 use crate::com_port::rack::{publish_reply, run_serial_request, IdempotencySlot};
 use crate::com_port::state::{set_rack_card_problem, set_rack_card_state};
 use crate::com_port::transport::SharedPort;
-use crate::com_port::{Backoff, RECONNECT_DELAY_INITIAL_SECS};
+use crate::com_port::RECONNECT_DELAY_INITIAL_SECS;
 use crate::config::{get_from_cache, split_host_to_parts, CacheSection};
 
 /// The rack link report of a card session: `{"iccid","slot","rack"}`. The
@@ -245,8 +246,7 @@ pub(super) async fn rack_card_mqtt_loop(
         session_online,
         _worker: worker,
         jobs,
-        is_online: false,
-        backoff: Backoff::new(),
+        link: LinkState::new(),
         // The server's answers to the link report (see `card_status`).
         status_answers: crate::mqtt::StatusAnswers::new(),
         // The server confirms its card sessions and has not answered this one yet.
@@ -256,14 +256,7 @@ pub(super) async fn rack_card_mqtt_loop(
     loop {
         match crate::mqtt::poll_bounded(&mut eventloop).await {
             Ok(notification) => {
-                if !card.is_online {
-                    card.is_online = true;
-                    card.backoff.connected();
-                    log::info!(
-                        "{} [MQTT] state=OFFLINE->ONLINE cause=eventloop_poll_ok",
-                        card.log_header
-                    );
-                }
+                card.link.up(&card.log_header, "MQTT");
 
                 let keep_running = match notification {
                     Event::Incoming(Incoming::ConnAck(..)) => card.on_connack(),
@@ -312,8 +305,7 @@ struct CardSession {
     _worker: AbortOnDrop,
     /// The serial worker's queue.
     jobs: tokio::sync::mpsc::UnboundedSender<CardJob>,
-    is_online: bool,
-    backoff: Backoff,
+    link: LinkState,
     status_answers: crate::mqtt::StatusAnswers,
     awaiting_status: bool,
 }
@@ -517,12 +509,7 @@ impl CardSession {
     /// The connection failed: the session goes offline and reconnects after
     /// the backoff delay.
     async fn on_connection_error(&mut self, e: ConnectionError) -> bool {
-        let transition = if self.is_online {
-            "ONLINE->OFFLINE"
-        } else {
-            "OFFLINE"
-        };
-        self.is_online = false;
+        let down = self.link.down();
         self.session_online.store(false, Ordering::SeqCst);
         self.connection.fetch_add(1, Ordering::SeqCst);
         if !self.enqueue(CardJob::Reset) {
@@ -531,16 +518,15 @@ impl CardSession {
         // Connection lost: the card is present in its slot but no
         // longer served, so it must stop looking active.
         set_rack_card_state(&self.iccid, false, false);
-        let reconnect_delay_secs = self.backoff.failed();
         crate::mqtt::log_connection_failure(
             crate::mqtt::Link::Card,
             &self.log_header,
             "MQTT",
-            transition,
+            down.transition(),
             &e,
-            reconnect_delay_secs,
+            down.retry_in_secs,
         );
-        tokio::time::sleep(Duration::from_secs(reconnect_delay_secs)).await;
+        tokio::time::sleep(Duration::from_secs(down.retry_in_secs)).await;
         true
     }
 }

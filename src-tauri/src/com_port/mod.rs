@@ -58,7 +58,7 @@ pub use discovery::replay_port_busy;
 pub use rack::{handle_app_publish, on_app_connack, on_app_offline, register_app_client};
 pub(crate) use state::any_card_authenticating;
 
-use crate::backoff::{Backoff, RECONNECT_DELAY_INITIAL_SECS};
+use crate::backoff::RECONNECT_DELAY_INITIAL_SECS;
 
 /// Guards against starting more than one rack monitor. `initialize_backend` in
 /// `lib.rs` runs once, so this is a backstop rather than the load-bearing guard

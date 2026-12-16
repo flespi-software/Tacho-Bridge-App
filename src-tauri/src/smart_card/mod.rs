@@ -100,6 +100,19 @@ impl ProcessingCard {
 pub static TASK_POOL: LazyLock<Arc<Mutex<Vec<ProcessingCard>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(Vec::new())));
 
+/// Writes the task pool to the debug log, one line per connection.
+pub(crate) fn log_task_pool(pool: &[ProcessingCard]) {
+    for (i, card) in pool.iter().enumerate() {
+        log::debug!(
+            "TASK_POOL: [{}] Client ID: {}, Reader: {}, ATR: {}",
+            i,
+            card.client_id,
+            card.reader_name.as_deref().unwrap_or("unknown"),
+            card.atr.as_deref().unwrap_or("unknown"),
+        );
+    }
+}
+
 /// Manually syncs the cards, from the frontend or from anywhere in the
 /// backend.
 ///
