@@ -286,17 +286,14 @@ async fn on_config_recovered() {
     // known ones get their sessions. Running sessions are skipped.
     smart_card::request_rescan();
 
-    // Close the access warning raised at startup — unless the logger still
-    // writes to its fallback dir, which shows the same toast.
-    if !logger::access_warning_active() {
-        global_app_handle::emit_notification_event(
-            "global-notification",
-            global_app_handle::NotificationPayload {
-                notification_type: "access_restored".to_string(),
-                message: String::new(),
-            },
-        );
-    }
+    // Close the access warning raised at startup.
+    global_app_handle::emit_notification_event(
+        "global-notification",
+        global_app_handle::NotificationPayload {
+            notification_type: "access_restored".to_string(),
+            message: String::new(),
+        },
+    );
 
     // The webview (if loaded) still shows the empty config.
     if let Some(app) = global_app_handle::get_app_handle() {

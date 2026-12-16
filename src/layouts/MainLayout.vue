@@ -132,8 +132,9 @@ async function reconnect() {
 
 const { on } = useTauriListeners()
 
+// Shown when the backend sends no text of its own.
 const ACCESS_NOTIFICATION_TEXT =
-  "The application cannot access the directory '~/Documents/tba' and cannot continue to operate. Perhaps such a directory has already been created by another version of the program, therefore it has local access restrictions. A possible solution may be: rename the current directory, for example, to tba1 and restart the application. It will create a new directory with the necessary access rights."
+  'The application cannot read its configuration in ~/Documents/tba yet and keeps retrying. If this lasts, check the access rights of the folder, or rename it (for example to tba1) and restart the application.'
 
 // The "another instance is running" dialog is up: it never closes.
 let anotherInstanceShown = false
@@ -315,18 +316,33 @@ function handleTlsFailure(raw: unknown): void {
 /// Notification kinds the backend can raise, and how each is surfaced.
 /// Keyed lookup rather than an if/else ladder so adding a kind is one entry.
 const NOTIFICATION_HANDLERS: Record<string, (message: string) => void> = {
-  access: () => {
+  // The config cannot be read: nothing works until the backend's retry loads
+  // it, and then `access_restored` closes this toast.
+  access: (message) => {
     dismissAccess = Notify.create({
-      message: ACCESS_NOTIFICATION_TEXT,
+      message: message || ACCESS_NOTIFICATION_TEXT,
       color: 'red',
       position: 'bottom',
-      // Raised once at startup and fatal, so it stays until dismissed; a
+      // Stays until the config loads or it is dismissed; a
       // repeat joins the shown toast instead of stacking a second one.
       timeout: 0,
       group: 'tba-access',
       actions: [{ label: 'Dismiss', color: 'white' }],
     })
   },
+
+  // The log is written to a fallback folder, or nowhere: the application
+  // works as usual, so a warning the user may dismiss.
+  log_access: (message) =>
+    Notify.create({
+      message,
+      group: 'tba-log-access',
+      badgeStyle: 'display: none',
+      color: 'orange',
+      position: 'bottom',
+      timeout: 0,
+      actions: [{ label: 'Dismiss', color: 'white' }],
+    }),
 
   // The backend loaded the config after a failed startup: the access problem
   // is gone, so its toast is too.

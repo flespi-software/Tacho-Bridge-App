@@ -85,28 +85,30 @@ pub fn is_initialized() -> bool {
     CONFIG_INITIALIZED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Tells the user the config directory is not accessible. Reuses the
-/// frontend's `access` notification (the one the logger raises for an
-/// unwritable `~/Documents/tba`), which shows its own fixed text.
+/// Tells the user the config cannot be read (`access`): nothing works until
+/// it loads. Closed by `access_restored` once the retry succeeds.
 pub fn emit_access_warning() {
     let path = get_config_path()
-        .map(|p| format!("{:?}", p))
+        .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "~/Documents/tba/config.yaml".to_string());
     crate::global_app_handle::emit_notification_event(
         "global-notification",
         crate::global_app_handle::NotificationPayload {
             notification_type: "access".to_string(),
-            message: format!("The configuration {} is not accessible yet; retrying", path),
+            message: format!(
+                "The configuration {path} cannot be read yet. No card is served until it \
+                 loads, and the application keeps retrying. If this lasts, check the access \
+                 rights of the folder, or rename the folder (for example to tba1) and restart \
+                 the application: it creates a new one."
+            ),
         },
     );
 }
 
 /// Re-emits the config access warning to a freshly loaded webview while the
-/// config is still not loaded. Skipped when the logger's own `access` warning
-/// is being replayed already: the frontend shows the same text for both, and
-/// two identical persistent toasts would only be noise.
+/// config is still not loaded.
 pub fn replay_access_warning() {
-    if !is_initialized() && !crate::logger::access_warning_active() {
+    if !is_initialized() {
         emit_access_warning();
     }
 }

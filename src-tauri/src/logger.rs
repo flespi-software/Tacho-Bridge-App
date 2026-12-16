@@ -189,23 +189,27 @@ pub fn replay_access_warning() {
     }
 }
 
-/// Whether the "cannot write the log" warning is in effect (and replayed on
-/// `frontend-loaded`) — the config module skips its own, identical-looking `access`
-/// warning then.
-pub fn access_warning_active() -> bool {
-    LOG_ACCESS_FAILED.load(std::sync::atomic::Ordering::SeqCst)
-}
-
+/// Tells the user the log is not written where it should be. A notification
+/// of its own (`log_access`): the application works on, unlike with the
+/// config's `access` problem.
 fn emit_access_warning() {
+    let preferred = preferred_log_dir();
+    let message = match ACTIVE_LOG_DIR.get() {
+        Some(dir) => format!(
+            "The log cannot be written in {}. It is written to {} instead. The application works as usual.",
+            preferred.display(),
+            dir.display()
+        ),
+        None => format!(
+            "The log cannot be written in {} or in the temporary folder. The application works, but keeps no log.",
+            preferred.display()
+        ),
+    };
     emit_notification_event(
         "global-notification",
         NotificationPayload {
-            notification_type: "access".to_string(),
-            message: format!(
-                "No permission to write the log in {:?}; logging to {:?} instead",
-                preferred_log_dir(),
-                log_dir()
-            ),
+            notification_type: "log_access".to_string(),
+            message,
         },
     );
 }
