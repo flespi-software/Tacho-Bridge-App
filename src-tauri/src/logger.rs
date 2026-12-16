@@ -43,36 +43,113 @@ fn detach_temp_path(dir: &Path) -> PathBuf {
 }
 
 /// Verbosity of the app's own modules while the extended debug log is off:
-/// `Info`, or the bare level of `TBA_LOG` when one is set. The fern dispatch
-/// lets our modules through at `Trace` unconditionally; what actually gets
-/// logged is decided by the global `log::set_max_level`, which is the one
-/// knob that can be turned at runtime. `debug_log.rs` raises it to `Debug`
-/// on the server's command and restores this baseline afterwards.
+/// `Info`, or the bare level of `TBA_LOG` when one is set. `debug_log.rs`
+/// raises the app level to `Debug` on the server's command and restores this
+/// baseline afterwards.
 static BASELINE_LEVEL: std::sync::OnceLock<log::LevelFilter> = std::sync::OnceLock::new();
 
 fn baseline_level() -> log::LevelFilter {
     *BASELINE_LEVEL.get().unwrap_or(&log::LevelFilter::Info)
 }
 
+/// The level the app's modules are logged at right now (see `app_filter`),
+/// as `LevelFilter as usize`: the baseline, or `Debug` while the extended
+/// debug log is on.
+static APP_LEVEL: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(log::LevelFilter::Info as usize);
+
+/// The per-module levels of `TBA_LOG` (`smart_card=debug`): fixed for the
+/// run, they hold whatever the app level is.
+static MODULE_LEVELS: std::sync::OnceLock<Vec<(String, log::LevelFilter)>> =
+    std::sync::OnceLock::new();
+
+fn app_level() -> log::LevelFilter {
+    level_from_usize(APP_LEVEL.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn level_from_usize(value: usize) -> log::LevelFilter {
+    log::LevelFilter::iter()
+        .find(|level| *level as usize == value)
+        .unwrap_or(log::LevelFilter::Info)
+}
+
+/// Sets the app level and the global gate in front of every filter: the
+/// loudest of the app level and the module levels, so a `debug!` nobody
+/// writes still costs one atomic load and no formatting.
+fn apply_app_level(level: log::LevelFilter) {
+    APP_LEVEL.store(level as usize, std::sync::atomic::Ordering::Relaxed);
+    let loudest_module = MODULE_LEVELS
+        .get()
+        .and_then(|levels| levels.iter().map(|(_, level)| *level).max())
+        .unwrap_or(log::LevelFilter::Off);
+    log::set_max_level(level.max(loudest_module));
+}
+
+/// The level `TBA_LOG` gives the module of `target`, when it names it (or a
+/// parent of it).
+fn module_level(levels: &[(String, log::LevelFilter)], target: &str) -> Option<log::LevelFilter> {
+    levels
+        .iter()
+        .filter(|(module, _)| {
+            target == module
+                || target
+                    .strip_prefix(module.as_str())
+                    .is_some_and(|rest| rest.starts_with("::"))
+        })
+        .max_by_key(|(module, _)| module.len())
+        .map(|(_, level)| *level)
+}
+
+/// Whether a record of the app's modules is written: at the level `TBA_LOG`
+/// gives its module, else at the app level. Dependencies are left to the
+/// dispatch's own level.
+fn app_filter(metadata: &log::Metadata) -> bool {
+    let target = metadata.target();
+    if !(target == "app_lib" || target.starts_with("app_lib::")) {
+        return true;
+    }
+    let levels = MODULE_LEVELS.get().map(Vec::as_slice).unwrap_or_default();
+    metadata.level() <= module_level(levels, target).unwrap_or_else(app_level)
+}
+
 /// Turns the extended debug log on or off at runtime. On: every `debug!` of
 /// the app's modules is written (payload hex stays at `trace`, which the
 /// command never enables — raw rack frames must not land in users' log
-/// files). Off: back to the startup baseline. Idempotent and cheap: `log`
-/// checks the max level before formatting, so a disabled `debug!` costs one
-/// atomic load.
+/// files). Off: back to the startup baseline. Idempotent and cheap.
 pub fn set_extended_debug(on: bool) {
-    let level = if on {
+    apply_app_level(if on {
         baseline_level().max(log::LevelFilter::Debug)
     } else {
         baseline_level()
-    };
-    log::set_max_level(level);
+    });
 }
 
-/// Whether `debug!` lines are currently written (by the server's command or
-/// by a `TBA_LOG` baseline of `debug`/`trace`).
+/// Whether `debug!` lines of the app are currently written (by the server's
+/// command or by a `TBA_LOG` baseline of `debug`/`trace`). A single module
+/// raised by `TBA_LOG` does not count.
 pub fn extended_debug_is_on() -> bool {
-    log::max_level() >= log::LevelFilter::Debug
+    app_level() >= log::LevelFilter::Debug
+}
+
+/// Parses a `TBA_LOG` spec: the bare level (the baseline, `Info` when none is
+/// given) and the module levels, keyed by their full target
+/// (`app_lib::smart_card`).
+fn parse_level_spec(spec: &str) -> (log::LevelFilter, Vec<(String, log::LevelFilter)>) {
+    let mut baseline = log::LevelFilter::Info;
+    let mut modules = Vec::new();
+    for part in spec.split(',').filter(|p| !p.trim().is_empty()) {
+        match part.split_once('=') {
+            Some((module, level)) => match parse_level(level) {
+                Some(level) => modules.push((format!("app_lib::{}", module.trim()), level)),
+                None => eprintln!("TBA_LOG: unknown level in '{}'", part),
+            },
+            None => match parse_level(part) {
+                Some(level) => baseline = level,
+                None => eprintln!("TBA_LOG: unknown level '{}'", part),
+            },
+        }
+    }
+    (baseline, modules)
 }
 
 /// Parses a level name from the `TBA_LOG` spec ("debug", "warn", ...).
@@ -729,39 +806,30 @@ pub fn setup_logging() {
             ))
         })
         // Dependencies at INFO; our own modules pass the dispatch at any level
-        // — their effective verbosity is the global max level (see
-        // `set_extended_debug`), so it can be raised at runtime.
+        // — their effective verbosity is decided by `app_filter`, so it can be
+        // raised at runtime (see `set_extended_debug`).
         .level(log::LevelFilter::Info)
-        .level_for("app_lib", log::LevelFilter::Trace);
+        .level_for("app_lib", log::LevelFilter::Trace)
+        .filter(app_filter);
 
     // TBA_LOG controls verbosity without a rebuild. Applies to our modules
     // only — dependencies stay at INFO. Examples:
     //   TBA_LOG=debug                       whole app at debug
     //   TBA_LOG=smart_card=debug,mqtt=warn  per-module overrides
-    // A bare level sets the runtime baseline; per-module overrides are fixed
-    // fern filters (they cap a module even while the extended debug is on).
+    // A bare level sets the runtime baseline; a module level is fixed for the
+    // run (it caps a module even while the extended debug is on, and raises
+    // only that module).
     let mut level_spec = String::from("info");
     let mut baseline = log::LevelFilter::Info;
+    let mut module_levels = Vec::new();
     if let Ok(spec) = env::var("TBA_LOG") {
-        for part in spec.split(',').filter(|p| !p.trim().is_empty()) {
-            match part.split_once('=') {
-                Some((module, level)) => match parse_level(level) {
-                    Some(level) => {
-                        dispatch = dispatch.level_for(format!("app_lib::{}", module.trim()), level);
-                        // a module raised above the baseline must pass the global gate too
-                        baseline = baseline.max(level);
-                    }
-                    None => eprintln!("TBA_LOG: unknown level in '{}'", part),
-                },
-                None => match parse_level(part) {
-                    Some(level) => baseline = level,
-                    None => eprintln!("TBA_LOG: unknown level '{}'", part),
-                },
-            }
-        }
+        let (parsed_baseline, parsed_modules) = parse_level_spec(&spec);
+        baseline = parsed_baseline;
+        module_levels = parsed_modules;
         level_spec = spec;
     }
     let _ = BASELINE_LEVEL.set(baseline);
+    let _ = MODULE_LEVELS.set(module_levels);
 
     dispatch = dispatch.chain(fern::Output::writer(Box::new(log_writer), "\n"));
 
@@ -777,7 +845,7 @@ pub fn setup_logging() {
     }
     // `apply` raised the global max level to the loudest dispatch level
     // (Trace); the baseline is what runs until the server asks for more.
-    log::set_max_level(baseline);
+    apply_app_level(baseline);
 
     // Log the application launch
     log::info!(
@@ -843,6 +911,59 @@ mod tests {
             1_000 + interval,
             1_000
         ));
+    }
+
+    #[test]
+    fn tba_log_spec_splits_the_baseline_from_module_levels() {
+        let (baseline, modules) = parse_level_spec("smart_card=debug, mqtt=warn");
+        assert_eq!(baseline, log::LevelFilter::Info);
+        assert_eq!(
+            modules,
+            vec![
+                ("app_lib::smart_card".to_string(), log::LevelFilter::Debug),
+                ("app_lib::mqtt".to_string(), log::LevelFilter::Warn),
+            ]
+        );
+        let (baseline, modules) = parse_level_spec("trace");
+        assert_eq!(baseline, log::LevelFilter::Trace);
+        assert!(modules.is_empty());
+    }
+
+    #[test]
+    fn a_module_level_covers_its_submodules_only() {
+        let levels = vec![
+            ("app_lib::smart_card".to_string(), log::LevelFilter::Debug),
+            ("app_lib::com_port".to_string(), log::LevelFilter::Warn),
+            (
+                "app_lib::com_port::local".to_string(),
+                log::LevelFilter::Trace,
+            ),
+        ];
+        let level = |target| module_level(&levels, target);
+        assert_eq!(level("app_lib::smart_card"), Some(log::LevelFilter::Debug));
+        assert_eq!(
+            level("app_lib::smart_card::sweep"),
+            Some(log::LevelFilter::Debug)
+        );
+        // a module raised alone leaves the others to the app level
+        assert_eq!(level("app_lib::mqtt::client"), None);
+        assert_eq!(level("app_lib::smart_cardx"), None);
+        // the most specific module wins
+        assert_eq!(
+            level("app_lib::com_port::rack"),
+            Some(log::LevelFilter::Warn)
+        );
+        assert_eq!(
+            level("app_lib::com_port::local::engine"),
+            Some(log::LevelFilter::Trace)
+        );
+    }
+
+    #[test]
+    fn levels_survive_the_atomic_round_trip() {
+        for level in log::LevelFilter::iter() {
+            assert_eq!(level_from_usize(level as usize), level);
+        }
     }
 
     /// Creates a unique empty scratch directory for a rotation test.
