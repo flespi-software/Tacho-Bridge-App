@@ -93,10 +93,12 @@ export interface RackState {
   slots?: RackSlots | null
 }
 
-/// The app identifier the backend generates and the server registers a device
-/// under: literal "TBA" followed by exactly 13 digits. Shared so the header's
-/// reconnect gate and the settings dialog's validation cannot drift apart on
-/// what counts as a valid identity.
+/**
+ * The app identifier the backend generates and the server registers a device
+ * under: literal "TBA" followed by exactly 13 digits. Shared so the header's
+ * reconnect gate and the settings dialog's validation cannot drift apart on
+ * what counts as a valid identity.
+ */
 export const TBA_IDENT_REGEXP = /^TBA\d{13}$/
 
 // Payload of the `global-config-server` event (the config module
@@ -134,30 +136,36 @@ const GLOBAL_CONFIG_SERVER_KEYS: readonly (keyof GlobalConfigServerPayload)[] = 
   'debug_log_until',
 ]
 
-/// Runtime guard for the `global-config-server` payload: a plain object whose
-/// known fields, when present, are strings (the backend sends every value as
-/// a string). Fails closed so a changed contract is ignored, not half-applied.
+/**
+ * Runtime guard for the `global-config-server` payload: a plain object whose
+ * known fields, when present, are strings (the backend sends every value as
+ * a string). Fails closed so a changed contract is ignored, not half-applied.
+ */
 export function isGlobalConfigServerPayload(raw: unknown): raw is GlobalConfigServerPayload {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
   const p = raw as Record<string, unknown>
   return GLOBAL_CONFIG_SERVER_KEYS.every((k) => p[k] === undefined || typeof p[k] === 'string')
 }
 
-/// A card list conflict (`cards-sync-conflict` event): the list was changed
-/// both locally and on the server, and the user chooses which one to keep.
+/**
+ * A card list conflict (`cards-sync-conflict` event): the list was changed
+ * both locally and on the server, and the user chooses which one to keep.
+ */
 export interface CardsSyncConflict {
   server_rev: number
-  /// Unix time the server stored its copy at; 0 = unknown.
+  /** Unix time the server stored its copy at; 0 = unknown. */
   server_updated: number
-  /// null = the server copy came without its list: it cannot be taken.
+  /** null = the server copy came without its list: it cannot be taken. */
   server_cards: number | null
   local_cards: number
 }
 
 const CARDS_SYNC_CONFLICT_KEYS = ['server_rev', 'server_updated', 'local_cards'] as const
 
-/// Runtime guard for the `cards-sync-conflict` payload; null (no conflict) and
-/// any other shape fail it.
+/**
+ * Runtime guard for the `cards-sync-conflict` payload; null (no conflict) and
+ * any other shape fail it.
+ */
 export function isCardsSyncConflict(raw: unknown): raw is CardsSyncConflict {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
   const p = raw as Record<string, unknown>
@@ -167,16 +175,18 @@ export function isCardsSyncConflict(raw: unknown): raw is CardsSyncConflict {
   )
 }
 
-/// One card a taken server copy added, changed or removed.
+/** One card a taken server copy added, changed or removed. */
 export interface CardsSyncChange {
   number: string
   name: string | null
   change: 'added' | 'updated' | 'removed'
 }
 
-/// What the card list synchronization is doing (`cards-sync-status` event).
-/// `checking` lasts until the server answers; one without the feature never does.
-/// `switching`: the ident or the server was changed, its list is read next.
+/**
+ * What the card list synchronization is doing (`cards-sync-status` event).
+ * `checking` lasts until the server answers; one without the feature never does.
+ * `switching`: the ident or the server was changed, its list is read next.
+ */
 export type CardsSyncStatus =
   | { state: 'idle' | 'checking' | 'switching' | 'conflict' }
   | { state: 'in_sync' | 'sent'; cards: number }
@@ -196,7 +206,7 @@ function isCardsSyncChange(raw: unknown): raw is CardsSyncChange {
   )
 }
 
-/// Runtime guard for the `cards-sync-status` payload.
+/** Runtime guard for the `cards-sync-status` payload. */
 export function isCardsSyncStatus(raw: unknown): raw is CardsSyncStatus {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
   const p = raw as Record<string, unknown>
@@ -224,18 +234,22 @@ export function isCardsSyncStatus(raw: unknown): raw is CardsSyncStatus {
 
 export type ThemeMode = 'Auto' | 'Light' | 'Dark'
 
-/// Narrows the persisted `dark_theme` value; empty/unknown (an old config
-/// without an appearance section) yields null so callers keep the current mode.
+/**
+ * Narrows the persisted `dark_theme` value; empty/unknown (an old config
+ * without an appearance section) yields null so callers keep the current mode.
+ */
 export function parseThemeMode(value: string | undefined): ThemeMode | null {
   return value === 'Auto' || value === 'Light' || value === 'Dark' ? value : null
 }
 
 const SLOT_CLASSES = ['free', 'faulty', 'card', 'discovered', 'error', 'absent'] as const
 
-/// Runtime guard for the slot table of a rack: counters are numbers, every
-/// class list is a list of numbers. A malformed table fails the whole rack
-/// payload closed, like any other shape mismatch.
-function isRackSlotsPayload(raw: unknown): boolean {
+/**
+ * Runtime guard for the slot table of a rack: counters are numbers, every
+ * class list is a list of numbers. A malformed table fails the whole rack
+ * payload closed, like any other shape mismatch.
+ */
+export function isRackSlotsPayload(raw: unknown): boolean {
   if (!raw || typeof raw !== 'object') return false
   const p = raw as Record<string, unknown>
   const states = p.states as Record<string, unknown> | undefined
@@ -250,8 +264,23 @@ function isRackSlotsPayload(raw: unknown): boolean {
   )
 }
 
-/// Runtime guard for one rack of the `rack-state` payload — fails closed on a
-/// malformed shape.
+/**
+ * Runtime guard for one card of a rack: an object with its slot number, the
+ * only field the backend always fills (the others may be null).
+ */
+function isRackCardPayload(raw: unknown): raw is RackCard {
+  return (
+    !!raw &&
+    typeof raw === 'object' &&
+    !Array.isArray(raw) &&
+    typeof (raw as Record<string, unknown>).slot === 'number'
+  )
+}
+
+/**
+ * Runtime guard for one rack of the `rack-state` payload — fails closed on a
+ * malformed shape.
+ */
 export function isRackStatePayload(raw: unknown): raw is RackState {
   if (!raw || typeof raw !== 'object') return false
   const p = raw as Record<string, unknown>
@@ -260,19 +289,24 @@ export function isRackStatePayload(raw: unknown): raw is RackState {
     typeof p.connected === 'boolean' &&
     typeof p.name === 'string' &&
     Array.isArray(p.cards) &&
+    p.cards.every(isRackCardPayload) &&
     (p.slots === undefined || p.slots === null || isRackSlotsPayload(p.slots))
   )
 }
 
-/// Payload of `global-card-config-updated`: the card's config, or no content
-/// when the card was removed.
+/**
+ * Payload of `global-card-config-updated`: the card's config, or no content
+ * when the card was removed.
+ */
 export interface CardConfigPayload {
   card_number: string
   content?: SmartCard | null
 }
 
-/// Runtime guard for `global-card-config-updated`: a non-empty card number,
-/// and a content that is an object when present.
+/**
+ * Runtime guard for `global-card-config-updated`: a non-empty card number,
+ * and a content that is an object when present.
+ */
 export function isCardConfigPayload(raw: unknown): raw is CardConfigPayload {
   if (!raw || typeof raw !== 'object') return false
   const p = raw as Record<string, unknown>
@@ -297,5 +331,25 @@ export function isInstallRefusal(raw: unknown): raw is InstallRefusal {
   return (
     (p.kind === 'postponed' || p.kind === 'failed' || p.kind === 'withdrawn') &&
     typeof p.message === 'string'
+  )
+}
+
+/**
+ * Payload of `tls-failure`: a TLS connection the server's certificate (or
+ * handshake) refused. The event carries null once the failure is gone.
+ */
+export interface TlsFailure {
+  host: string
+  reason: string
+  advice: string
+}
+
+/** Runtime guard for the `tls-failure` payload; null (no failure) fails it. */
+export function isTlsFailure(raw: unknown): raw is TlsFailure {
+  const value = raw as Partial<TlsFailure> | null
+  return (
+    typeof value?.host === 'string' &&
+    typeof value?.reason === 'string' &&
+    typeof value?.advice === 'string'
   )
 }

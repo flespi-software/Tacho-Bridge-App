@@ -263,20 +263,8 @@ export interface SlotCell {
   title: string
 }
 
-/** One contiguous run of readers of the rack: a block, drawn as rows of ten. */
-export interface SlotBlock {
-  from: number
-  to: number
-  /** The addressing gap right before this block, when there is one. */
-  gapBefore?: [number, number] | undefined
-  rows: SlotCell[][]
-  counts: SlotCounts
-  /** "20 slots · 3 used · 16 free · 1 faulty" for the frame of the block. */
-  summary: string
-}
-
-/** Slots of a block or of a whole rack per what the operator can do with them. */
-export interface SlotCounts {
+/** Slots of a rack per what the operator can do with them. */
+interface SlotCounts {
   total: number
   /** Slots holding a card, in any state (cards in error included). */
   used: number
@@ -312,15 +300,13 @@ const SESSION_TEXT: Partial<Record<CardStatus, string>> = {
 }
 
 /**
- * Lays the slot table of a rack out as blocks of rows of ten slots, in
- * address order. A block is a contiguous run of readers; the addressing gaps
- * the backend marks `absent` separate the blocks (a DIP-set block sits at
- * 211..240 on its own, for instance) and are shown as a caption, not as
- * cells. Rows break on the address decade, so slot 31 always starts a row.
- * Discovered cards carry the session state of their card row, so the grid
- * and the list never disagree.
+ * The cells of the slot map of a rack, in address order. The addressing gaps
+ * the backend marks `absent` (between DIP-set blocks, e.g. 21..30 when a block
+ * starts at 31) get no cell, nor does an address the table does not classify.
+ * Discovered cards carry the session state of their card row, so the map and
+ * the list never disagree.
  */
-export function slotBlocks(rack: RackState, entries: CardEntry[]): SlotBlock[] {
+export function slotMapCells(rack: RackState, entries: CardEntry[]): SlotCell[] {
   const table = rack.slots
   if (!table) return []
   const cls = new Map<number, SlotClass>()
@@ -329,18 +315,12 @@ export function slotBlocks(rack: RackState, entries: CardEntry[]): SlotBlock[] {
   const absent = new Set(table.states.absent)
   const bySlot = new Map(entries.map((e) => [e.slot, e]))
 
-  const blocks: SlotBlock[] = []
-  let block: SlotBlock | undefined
-  let gap: [number, number] | undefined
+  const cells: SlotCell[] = []
   for (let slot = 1; slot <= table.hi; slot++) {
-    if (absent.has(slot) || !cls.has(slot)) {
-      // an address the table does not classify is a gap too: a class this
-      // code does not know must not shift the grid
-      gap = gap ? [gap[0], slot] : [slot, slot]
-      block = undefined
-      continue
-    }
-    const c = cls.get(slot) as SlotClass
+    const c = cls.get(slot)
+    // an address the table does not classify is a gap too: a class this code
+    // does not know must not get a cell
+    if (absent.has(slot) || c === undefined) continue
     const entry = c === 'discovered' || c === 'error' ? bySlot.get(slot) : undefined
     const status = c === 'discovered' ? entry?.status : undefined
     const parts = [`Slot ${slot}`, SLOT_CLASS_TEXT[c]]
@@ -350,31 +330,9 @@ export function slotBlocks(rack: RackState, entries: CardEntry[]): SlotBlock[] {
       const text = status ? SESSION_TEXT[status] : undefined
       if (text) parts.push(text)
     }
-    const cell: SlotCell = { slot, cls: c, status, title: parts.join(' · ') }
-    if (!block) {
-      block = {
-        from: slot,
-        to: slot,
-        gapBefore: gap,
-        rows: [],
-        counts: { total: 0, used: 0, free: 0, faulty: 0, error: 0 },
-        summary: '',
-      }
-      blocks.push(block)
-      gap = undefined
-    }
-    block.to = slot
-    block.counts.total++
-    if (c === 'free') block.counts.free++
-    else if (c === 'faulty') block.counts.faulty++
-    else block.counts.used++
-    if (c === 'error') block.counts.error++
-    const row = block.rows[block.rows.length - 1]
-    if (!row || (slot - 1) % 10 === 0) block.rows.push([cell])
-    else row.push(cell)
+    cells.push({ slot, cls: c, status, title: parts.join(' · ') })
   }
-  for (const b of blocks) b.summary = countsLine(b.counts)
-  return blocks
+  return cells
 }
 
 /**
@@ -735,4 +693,14 @@ export function newCardNumberError(number: string, cards: Record<string, SmartCa
   // cannot falsely report "already exists".
   if (Object.prototype.hasOwnProperty.call(cards, number)) return 'Card number already exists'
   return ''
+}
+
+/**
+ * The hint under a new card number field: `emptyHint` until something is
+ * typed, then 'Looks good' for a number that can be saved, and nothing while
+ * the field shows its error.
+ */
+export function newCardNumberHint(input: string, error: string, emptyHint: string): string {
+  if (!input) return emptyHint
+  return error ? '' : 'Looks good'
 }

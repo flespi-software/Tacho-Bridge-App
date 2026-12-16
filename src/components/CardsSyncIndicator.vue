@@ -86,9 +86,9 @@ defineOptions({ name: 'CardsSyncIndicator' })
 
 const props = defineProps<{ status: CardsSyncStatus | null; host: string }>()
 
-/// A server without the synchronization never answers: stop waiting for it.
+/** A server without the synchronization never answers: stop waiting for it. */
 const CHECKING_TIMEOUT_MS = 10_000
-/// Pause between two cards appearing in the list.
+/** Pause between two cards appearing in the list. */
 const REVEAL_STEP_MS = 90
 
 const CHANGE_VIEW: Record<CardsSyncChange['change'], { icon: string; label: string }> = {
@@ -100,10 +100,12 @@ const CHANGE_VIEW: Record<CardsSyncChange['change'], { icon: string; label: stri
 const menuOpen = ref(false)
 const gaveUp = ref(false)
 const listOpen = ref(false)
-/// The dialog is up ahead of the answer: the ident or the server was just
-/// changed, and the list of the new one is being read.
+/**
+ * The dialog is up ahead of the answer: the ident or the server was just
+ * changed, and the list of the new one is being read.
+ */
 const waiting = ref(false)
-/// The changed cards shown so far: they come in one by one.
+/** The changed cards shown so far: they come in one by one. */
 const shown = ref<CardsSyncChange[]>([])
 const listElement = ref<HTMLElement | null>(null)
 const appLink = inject(APP_LINK, null)
@@ -117,7 +119,7 @@ const busy = computed(
     (props.status?.state === 'checking' || props.status?.state === 'switching') && !gaveUp.value,
 )
 
-/// "3 added, 1 removed": what the taken copy changed, by kind.
+/** "3 added, 1 removed": what the taken copy changed, by kind. */
 const changesText = computed(() =>
   (['added', 'updated', 'removed'] as const)
     .map((kind) => ({ kind, count: changes.value.filter((card) => card.change === kind).length }))
@@ -130,7 +132,7 @@ function cardsText(count: number): string {
   return `${count} card${count === 1 ? '' : 's'}`
 }
 
-/// How the current status looks; null hides the indicator.
+/** How the current status looks; null hides the indicator. */
 const view = computed(() => {
   const status = props.status
   if (!status) return null
@@ -197,8 +199,10 @@ function stopReveal(): void {
   revealTimer = null
 }
 
-/// Ends the wait for the list of a new ident or server; `keepOpen` when the
-/// dialog goes on to show what came.
+/**
+ * Ends the wait for the list of a new ident or server; `keepOpen` when the
+ * dialog goes on to show what came.
+ */
 function endWaiting(keepOpen: boolean): void {
   if (waitTimer) clearTimeout(waitTimer)
   waitTimer = null
@@ -206,14 +210,14 @@ function endWaiting(keepOpen: boolean): void {
   waiting.value = false
 }
 
-/// The list again, from the indicator: all of it at once.
+/** The list again, from the indicator: all of it at once. */
 function openList(): void {
   stopReveal()
   shown.value = [...changes.value]
   listOpen.value = true
 }
 
-/// Shows the changed cards one by one, keeping the last in view.
+/** Shows the changed cards one by one, keeping the last in view. */
 function reveal(): void {
   stopReveal()
   shown.value = []

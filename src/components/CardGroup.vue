@@ -150,7 +150,7 @@ import SlotBlinkDialog from './SlotBlinkDialog.vue'
 import type { SmartCard } from './models'
 import {
   plural,
-  slotBlocks,
+  slotMapCells,
   slotsLine,
   summarize,
   type CardEntry,
@@ -205,9 +205,7 @@ function canBlink(c: SlotCell): boolean {
 }
 const slotsLineText = computed(() => (props.group.rack ? slotsLine(props.group.rack) : ''))
 const slotCells = computed(() =>
-  props.group.rack
-    ? slotBlocks(props.group.rack, props.group.entries).flatMap((block) => block.rows.flat())
-    : [],
+  props.group.rack ? slotMapCells(props.group.rack, props.group.entries) : [],
 )
 
 const icon = computed(() =>

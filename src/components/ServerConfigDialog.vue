@@ -74,8 +74,8 @@
             @update:model-value="authChoiceDirty = true"
           >
             <q-tooltip anchor="bottom middle" self="top middle" max-width="320px">
-              Signs every connection to the server in with a username and password (a flespi token
-              goes into the username). Off: anonymous connection.
+              Signs every connection to the server in with a username and password. Off: anonymous
+              connection.
             </q-tooltip>
           </q-toggle>
           <template v-if="authEnabled">
@@ -342,6 +342,7 @@ import {
   type GlobalConfigServerPayload,
   type ThemeMode,
 } from '@/components/models'
+import { parseChangelog, type ChangelogSection } from '@/components/changelog'
 
 const props = defineProps<{
   modelValue: boolean
@@ -557,26 +558,10 @@ const checkForUpdates = async () => {
 
 // Changelog viewer: the file is bundled into the binary at build time.
 const changelogOpen = ref(false)
-type ChangelogLine = { text: string; bullet: boolean }
-const changelogSections = ref<{ title: string; lines: ChangelogLine[] }[]>([])
+const changelogSections = ref<ChangelogSection[]>([])
 const openChangelog = async () => {
   try {
-    const text = await invoke<string>('get_changelog')
-    const sections: { title: string; lines: ChangelogLine[] }[] = []
-    for (const rawLine of text.split('\n')) {
-      const line = rawLine.trimEnd()
-      if (line.startsWith('### ')) {
-        sections.push({ title: line.slice(4), lines: [] })
-      } else if (sections.length > 0 && line.trim().length > 0) {
-        // `- ` is markdown list syntax; the dialog draws its own bullet dot.
-        sections[sections.length - 1]!.lines.push({
-          text: line.replace(/^-\s+/, ''),
-          bullet: /^-\s/.test(line),
-        })
-      }
-    }
-    // The file is oldest-first; the dialog shows the newest release on top.
-    changelogSections.value = sections.reverse()
+    changelogSections.value = parseChangelog(await invoke<string>('get_changelog'))
     changelogOpen.value = true
   } catch (error) {
     console.error('Failed to load changelog:', error)

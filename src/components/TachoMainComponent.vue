@@ -35,7 +35,7 @@ const racks = shallowRef<RackState[]>([])
 const { on } = useTauriListeners()
 const layoutListenersReady = inject(LAYOUT_LISTENERS_READY, Promise.resolve())
 
-////////////////////////// Listening for the event from the backend //////////////////////////
+// Events from the backend
 
 function handleCardsSync(raw: unknown): void {
   if (!isCardsSyncPayload(raw)) {
@@ -56,7 +56,7 @@ function handleRackState(raw: unknown): void {
   racks.value = raw
 }
 
-///////////////////////////// Saving and removing cards /////////////////////////////
+// Saving and removing cards
 
 const saveCardNumber = async (cardNumber: string, content: SmartCard): Promise<boolean> => {
   console.log(`Card Number: ${cardNumber}, Card iccid: ${content.iccid}`)
@@ -126,10 +126,8 @@ onMounted(async () => {
   await layoutListenersReady
 
   // Now that the listeners are wired, tell the backend it can start
-  // emitting initial state. The replay bursts one event per EXISTING card and
-  // nothing for absent ones — clear the map first so the replay is
-  // authoritative and cards deleted while the webview was away don't linger.
-  state.cards = {}
+  // emitting initial state. The card map of this mount starts empty: the
+  // replay of one event per existing card is what fills it.
   try {
     await emit('frontend-loaded', { message: 'Hello from frontend!' })
   } catch (error) {

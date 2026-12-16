@@ -150,21 +150,15 @@
         <q-separator />
 
         <q-card-section class="q-pt-md q-pb-sm q-gutter-y-sm">
-          <q-input
-            :model-value="addNumber"
+          <CardNumberInput
+            v-model="addNumber"
+            :error="addNumberError"
             label="Card Number"
-            outlined
-            dense
+            hint="Printed on the card"
             autofocus
-            maxlength="16"
-            input-class="cb-mono"
-            :error="!!addNumber && !!addNumberError"
-            :error-message="addNumberError"
-            :hint="addNumber ? (addNumberError ? '' : 'Looks good') : 'Printed on the card'"
-            @update:model-value="(v) => (addNumber = String(v ?? '').toUpperCase())"
           >
             <template #prepend><q-icon name="mdi-numeric" size="xs" /></template>
-          </q-input>
+          </CardNumberInput>
           <q-input v-model="addName" label="Card Name" outlined dense @keyup.enter="saveNewCard">
             <template #prepend><q-icon name="mdi-tag-outline" size="xs" /></template>
           </q-input>
@@ -204,6 +198,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import CardGroup from './CardGroup.vue'
+import CardNumberInput from './CardNumberInput.vue'
 import type { RackState, Reader, SmartCard } from './models'
 import {
   buildGroups,

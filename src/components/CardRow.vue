@@ -289,24 +289,17 @@
 
           <template v-else>
             <div class="row no-wrap q-gutter-x-sm">
-              <q-input
-                :model-value="newNumber"
-                class="col"
-                input-class="cb-mono"
+              <CardNumberInput
+                v-model="newNumber"
+                :error="newNumberError"
                 label="Card number"
-                outlined
-                dense
-                maxlength="16"
-                :error="!!newNumber && !!newNumberError"
-                :error-message="newNumberError"
-                hide-bottom-space
-                @update:model-value="(v) => (newNumber = String(v ?? '').toUpperCase())"
+                class="col"
               />
               <q-input v-model="newName" class="col" label="Card name" outlined dense />
             </div>
             <div class="row no-wrap items-center">
               <span class="col cb-hint">{{
-                newNumber ? (newNumberError ? '' : 'Looks good') : 'The number printed on the card'
+                newCardNumberHint(newNumber, newNumberError, 'The number printed on the card')
               }}</span>
               <q-btn
                 unelevated
@@ -332,6 +325,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { SmartCard } from './models'
+import CardNumberInput from './CardNumberInput.vue'
 import { formatAuthDate, formatCardMeta, formatExpire } from './cardFormatters'
 import {
   authLine,
@@ -343,6 +337,7 @@ import {
   needsAttention,
   tileLine,
   newCardNumberError,
+  newCardNumberHint,
   EXPIRY_WARN_DAYS,
   type CardEntry,
   type CardView,

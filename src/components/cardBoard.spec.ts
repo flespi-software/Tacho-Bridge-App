@@ -12,6 +12,7 @@ import {
   summarize,
   linkableCards,
   newCardNumberError,
+  newCardNumberHint,
   tileLine,
   viewSlot,
   nextViewSlot,
@@ -19,7 +20,7 @@ import {
   parseViewPrefs,
   WIDE_WINDOW_AT,
   SORTERS,
-  slotBlocks,
+  slotMapCells,
   slotsLine,
   type CardEntry,
 } from './cardBoard'
@@ -369,6 +370,14 @@ describe('card config helpers', () => {
     expect(newCardNumberError('A00000000000000', cards)).not.toBe('')
     expect(newCardNumberError('CONSTRUCTOR00000', cards)).toBe('')
   })
+
+  it('hints at a new card number until it is typed, then confirms a valid one', () => {
+    expect(newCardNumberHint('', 'Card number must be 16 characters', 'Printed on the card')).toBe(
+      'Printed on the card',
+    )
+    expect(newCardNumberHint('A00', 'Card number must be 16 characters', 'Printed')).toBe('')
+    expect(newCardNumberHint('A000000000000002', '', 'Printed')).toBe('Looks good')
+  })
 })
 
 describe('tileLine', () => {
@@ -458,7 +467,7 @@ describe('view prefs', () => {
   })
 })
 
-describe('slotBlocks', () => {
+describe('slotMapCells', () => {
   const table = {
     hi: 36,
     total: 26,
@@ -475,26 +484,16 @@ describe('slotBlocks', () => {
   }
 
   it('is empty without a table', () => {
-    expect(slotBlocks(rack(), [])).toEqual([])
+    expect(slotMapCells(rack(), [])).toEqual([])
     expect(slotsLine(rack())).toBe('')
   })
 
-  it('splits the chain into blocks at the addressing gaps, rows of ten', () => {
-    const blocks = slotBlocks(rack({ slots: table }), [])
-    expect(blocks.map((b) => [b.from, b.to, b.gapBefore])).toEqual([
-      [1, 20, undefined],
-      [31, 36, [21, 30]],
+  it('lists the slots in address order, skipping the addressing gaps', () => {
+    const cells = slotMapCells(rack({ slots: table }), [])
+    expect(cells.map((c) => c.slot)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 31, 32, 33, 34, 35, 36,
     ])
-    expect(blocks[0]!.rows.map((r) => r.length)).toEqual([10, 10])
-    expect(blocks[0]!.counts).toEqual({ total: 20, used: 0, free: 18, faulty: 2, error: 0 })
-    expect(blocks[0]!.summary).toBe('20 slots · 0 used · 18 free · 2 faulty')
-    expect(blocks[1]!.counts).toEqual({ total: 6, used: 3, free: 2, faulty: 1, error: 1 })
-    expect(blocks[1]!.summary).toBe('6 slots · 3 used · 2 free · 1 faulty · 1 error')
-    expect(slotsLine(rack({ slots: table }))).toBe(
-      '26 slots · 3 used · 20 free · 3 faulty · 1 error',
-    )
-    expect(blocks[1]!.rows.map((r) => r.map((c) => c.slot))).toEqual([[31, 32, 33, 34, 35, 36]])
-    expect(blocks[1]!.rows[0]!.map((c) => c.cls)).toEqual([
+    expect(cells.slice(-6).map((c) => c.cls)).toEqual([
       'card',
       'error',
       'card',
@@ -502,7 +501,10 @@ describe('slotBlocks', () => {
       'faulty',
       'free',
     ])
-    expect(blocks[0]!.rows[0]![2]!.title).toBe('Slot 3 · empty reader, not answering')
+    expect(cells[2]!.title).toBe('Slot 3 · empty reader, not answering')
+    expect(slotsLine(rack({ slots: table }))).toBe(
+      '26 slots · 3 used · 20 free · 3 faulty · 1 error',
+    )
   })
 
   it('carries the session state of a discovered card from its row', () => {
@@ -525,8 +527,7 @@ describe('slotBlocks', () => {
     })
     const cards: Record<string, SmartCard> = { AAAA000000000005: { name: 'Fleet 5', iccid: 'I5' } }
     const entries = buildGroups([], [r], cards).find((g) => g.id === 'rack:r1')!.entries
-    const [block] = slotBlocks(r, entries)
-    const cell = block!.rows[0]![4]!
+    const cell = slotMapCells(r, entries)[4]!
     expect(cell.cls).toBe('discovered')
     expect(cell.status).toBe('online')
     expect(cell.title).toBe('Slot 5 · card · AAAA000000000005 (Fleet 5) · online')
@@ -543,11 +544,7 @@ describe('slotBlocks', () => {
         states: { free: [1, 3], faulty: [], card: [], discovered: [], error: [], absent: [] },
       },
     })
-    const blocks = slotBlocks(r, [])
-    expect(blocks.map((b) => [b.from, b.to, b.gapBefore])).toEqual([
-      [1, 1, undefined],
-      [3, 3, [2, 2]],
-    ])
+    expect(slotMapCells(r, []).map((c) => c.slot)).toEqual([1, 3])
   })
 })
 
@@ -588,7 +585,7 @@ describe('slots in error', () => {
     expect(expiryLine(row, NOW).text).toBe('')
     expect(tileLine(row, NOW)).toEqual({ text: 'identification failed', tone: 'danger' })
     expect(summarize(group, NOW).counts.error).toBe(1)
-    const cell = slotBlocks(r, group.entries)[0]!.rows[0]![3]!
+    const cell = slotMapCells(r, group.entries).find((c) => c.slot === 4)!
     expect(cell.title).toBe(
       'Slot 4 · card in error · the reader of the slot answered with an unexpected reply',
     )

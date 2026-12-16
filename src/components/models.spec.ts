@@ -1,5 +1,14 @@
 import { describe, it, expect } from 'vitest'
-import { isCardsSyncConflict, isGlobalConfigServerPayload, isInstallRefusal } from './models'
+import {
+  isCardConfigPayload,
+  isCardsSyncConflict,
+  isCardsSyncStatus,
+  isGlobalConfigServerPayload,
+  isInstallRefusal,
+  isRackSlotsPayload,
+  isRackStatePayload,
+  isTlsFailure,
+} from './models'
 
 describe('isGlobalConfigServerPayload', () => {
   it('accepts the backend payload, every value a string', () => {
@@ -56,5 +65,159 @@ describe('isInstallRefusal', () => {
     expect(isInstallRefusal({ kind: 'other', message: 'why' })).toBe(false)
     expect(isInstallRefusal({ kind: 'failed' })).toBe(false)
     expect(isInstallRefusal(null)).toBe(false)
+  })
+})
+
+describe('isTlsFailure', () => {
+  const failure = { host: 'mqtt.flespi.io:8883', reason: 'Expired.', advice: 'Renew it.' }
+
+  it('accepts a failure with every field', () => {
+    expect(isTlsFailure(failure)).toBe(true)
+  })
+
+  it('rejects no failure and a missing or non-string field', () => {
+    expect(isTlsFailure(null)).toBe(false)
+    expect(isTlsFailure(undefined)).toBe(false)
+    expect(isTlsFailure('Expired.')).toBe(false)
+    expect(isTlsFailure({ ...failure, advice: undefined })).toBe(false)
+    expect(isTlsFailure({ ...failure, host: 8883 })).toBe(false)
+  })
+})
+
+describe('isCardsSyncStatus', () => {
+  it('accepts every state the backend sends', () => {
+    for (const state of ['idle', 'checking', 'switching', 'conflict']) {
+      expect(isCardsSyncStatus({ state })).toBe(true)
+    }
+    expect(isCardsSyncStatus({ state: 'in_sync', cards: 3 })).toBe(true)
+    expect(isCardsSyncStatus({ state: 'sent', cards: 0 })).toBe(true)
+    expect(isCardsSyncStatus({ state: 'taken', cards: 2, changes: [] })).toBe(true)
+    expect(
+      isCardsSyncStatus({
+        state: 'taken',
+        cards: 2,
+        changes: [
+          { number: 'A000000000000001', name: 'Fleet 1', change: 'added' },
+          { number: 'A000000000000002', name: null, change: 'updated' },
+          { number: 'A000000000000003', name: 'Fleet 3', change: 'removed' },
+        ],
+      }),
+    ).toBe(true)
+    expect(isCardsSyncStatus({ state: 'failed', message: 'timeout' })).toBe(true)
+  })
+
+  it('rejects unknown states and states without their fields', () => {
+    expect(isCardsSyncStatus(null)).toBe(false)
+    expect(isCardsSyncStatus([{ state: 'idle' }])).toBe(false)
+    expect(isCardsSyncStatus({ state: 'other' })).toBe(false)
+    expect(isCardsSyncStatus({})).toBe(false)
+    expect(isCardsSyncStatus({ state: 'in_sync' })).toBe(false)
+    expect(isCardsSyncStatus({ state: 'sent', cards: '3' })).toBe(false)
+    expect(isCardsSyncStatus({ state: 'taken', cards: 2 })).toBe(false)
+    expect(
+      isCardsSyncStatus({
+        state: 'taken',
+        cards: 1,
+        changes: [{ number: 'A000000000000001', name: null, change: 'renamed' }],
+      }),
+    ).toBe(false)
+    expect(isCardsSyncStatus({ state: 'failed' })).toBe(false)
+  })
+})
+
+describe('isRackSlotsPayload', () => {
+  const slots = {
+    hi: 6,
+    total: 6,
+    occupied: 2,
+    free: 4,
+    states: { free: [1, 3, 5], faulty: [4], card: [], discovered: [2], error: [6], absent: [] },
+    errors: [{ slot: 6, reason: 'rack_error' }],
+  }
+
+  it('accepts a slot table, with or without the error reasons', () => {
+    expect(isRackSlotsPayload(slots)).toBe(true)
+    expect(isRackSlotsPayload({ ...slots, errors: undefined })).toBe(true)
+  })
+
+  it('rejects missing counters, class lists and non-numeric slots', () => {
+    expect(isRackSlotsPayload(null)).toBe(false)
+    expect(isRackSlotsPayload({ ...slots, hi: '6' })).toBe(false)
+    expect(isRackSlotsPayload({ ...slots, states: undefined })).toBe(false)
+    expect(isRackSlotsPayload({ ...slots, states: { ...slots.states, absent: undefined } })).toBe(
+      false,
+    )
+    expect(isRackSlotsPayload({ ...slots, states: { ...slots.states, free: ['1'] } })).toBe(false)
+    expect(isRackSlotsPayload({ ...slots, errors: {} })).toBe(false)
+  })
+})
+
+describe('isRackStatePayload', () => {
+  const rack = {
+    id: 'LSL-1',
+    connected: true,
+    name: 'Rack',
+    serial: null,
+    cards: [
+      {
+        slot: 2,
+        iccid: 'I2',
+        card_number: null,
+        name: null,
+        online: null,
+        authentication: null,
+        problem: null,
+      },
+    ],
+    scan_complete: false,
+    slots: null,
+  }
+
+  it('accepts a rack with or without cards and a slot table', () => {
+    expect(isRackStatePayload(rack)).toBe(true)
+    expect(isRackStatePayload({ ...rack, cards: [] })).toBe(true)
+    expect(isRackStatePayload({ ...rack, slots: undefined })).toBe(true)
+    expect(
+      isRackStatePayload({
+        ...rack,
+        slots: {
+          hi: 2,
+          total: 2,
+          occupied: 1,
+          free: 1,
+          states: { free: [1], faulty: [], card: [2], discovered: [], error: [], absent: [] },
+          errors: [],
+        },
+      }),
+    ).toBe(true)
+  })
+
+  it('rejects a rack without its identity or with a malformed card or table', () => {
+    expect(isRackStatePayload(null)).toBe(false)
+    expect(isRackStatePayload({ ...rack, id: 1 })).toBe(false)
+    expect(isRackStatePayload({ ...rack, connected: 'true' })).toBe(false)
+    expect(isRackStatePayload({ ...rack, cards: undefined })).toBe(false)
+    expect(isRackStatePayload({ ...rack, cards: [null] })).toBe(false)
+    expect(isRackStatePayload({ ...rack, cards: [[2]] })).toBe(false)
+    expect(isRackStatePayload({ ...rack, cards: [{ iccid: 'I2' }] })).toBe(false)
+    expect(isRackStatePayload({ ...rack, cards: [{ slot: '2' }] })).toBe(false)
+    expect(isRackStatePayload({ ...rack, slots: { hi: 2 } })).toBe(false)
+  })
+})
+
+describe('isCardConfigPayload', () => {
+  it('accepts a card config and a removal', () => {
+    expect(
+      isCardConfigPayload({ card_number: 'A000000000000001', content: { name: 'Fleet 1' } }),
+    ).toBe(true)
+    expect(isCardConfigPayload({ card_number: 'A000000000000001', content: null })).toBe(true)
+    expect(isCardConfigPayload({ card_number: 'A000000000000001' })).toBe(true)
+  })
+
+  it('rejects an empty or missing card number and a non-object content', () => {
+    expect(isCardConfigPayload(null)).toBe(false)
+    expect(isCardConfigPayload({ card_number: '' })).toBe(false)
+    expect(isCardConfigPayload({ content: {} })).toBe(false)
+    expect(isCardConfigPayload({ card_number: 'A000000000000001', content: 'card' })).toBe(false)
   })
 })

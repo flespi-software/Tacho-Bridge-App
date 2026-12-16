@@ -3,8 +3,10 @@
 
 import type { SmartCard } from './models'
 
-/// Builds the meta string shown in parentheses after the card number,
-/// e.g. "Gen1 | Company Card". Omits missing parts.
+/**
+ * Builds the card generation and type shown in the "Card" fact of an opened
+ * card row, e.g. "Gen1 | Company Card". Omits missing parts.
+ */
 export function formatCardMeta(card: Pick<SmartCard, 'structure_version' | 'card_type'>): string {
   const parts: string[] = []
   if (card.structure_version) parts.push(formatStructureVersion(card.structure_version))
@@ -41,8 +43,10 @@ export function formatExpire(unixTs: number | null | undefined): string {
   return new Date(unixTs * 1000).toISOString().slice(0, 10)
 }
 
-/// Formats last_auth timestamp (stored as UTC unix seconds) in the user's local
-/// timezone as "YYYY-MM-DD HH:MM:SS". Storage stays UTC — only display is localised.
+/**
+ * Formats last_auth timestamp (stored as UTC unix seconds) in the user's local
+ * timezone as "YYYY-MM-DD HH:MM:SS". Storage stays UTC — only display is localised.
+ */
 export function formatAuthDate(unixTs: number | null | undefined): string {
   if (!unixTs) return ''
   const d = new Date(unixTs * 1000)
