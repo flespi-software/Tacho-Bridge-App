@@ -102,10 +102,11 @@ where
     Ok(maybe.map(cards_from_mapping).unwrap_or_default())
 }
 
-/// Converts the `cards:` mapping entry by entry, so one malformed card (a
-/// hand-typed `expire: "2026-01-01"`, a numeric card-number key) costs only
+/// Converts the `cards:` mapping entry by entry, so one malformed card (an
+/// entry that is not a mapping, a key that is not a card number) costs only
 /// that card instead of failing the whole parse — which would reset the file
-/// and wipe the server host, every other card and the device ident.
+/// and wipe the server host, every other card and the device ident. A field
+/// of the wrong type costs only the field (see `lenient_field`).
 pub(super) fn cards_from_mapping(mapping: serde_norway::Mapping) -> HashMap<String, CardConfig> {
     let mut cards = HashMap::with_capacity(mapping.len());
     for (key, value) in mapping {
@@ -204,10 +205,10 @@ pub enum DarkTheme {
 }
 
 /// A text field of a card typed in by hand without quotes (`iccid: 1122334455667788`,
-/// `name: 2024`) reads as a YAML number: taken as the text it was meant to be,
-/// or the whole card would be skipped as malformed and dropped by the next save.
+/// `name: 2024`) reads as a YAML number: taken as the text it was meant to be.
 /// Only what prints back exactly as typed is taken: a float (an all-digit
-/// value with an `E` inside reads as one) has lost its original text.
+/// value with an `E` inside reads as one) has lost its original text, and
+/// is dropped like any other value that is not text (see `dropped_field`).
 fn lenient_opt_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -216,11 +217,39 @@ where
         serde_norway::Value::Null => Ok(None),
         serde_norway::Value::String(text) => Ok(Some(text)),
         serde_norway::Value::Number(number) if number.is_u64() => Ok(Some(number.to_string())),
-        other => Err(serde::de::Error::custom(format!(
-            "expected a string, found {:?}",
-            other
-        ))),
+        other => Ok(dropped_field(&other, "expected text")),
     }
+}
+
+/// A card field holding a value of the wrong type (a hand-typed
+/// `expire: "2026-01-01"`, `card_type: 300`) costs only that field: failing
+/// the field would skip the whole card, and the next save of anything would
+/// erase it from the file with its ICCID link and name. Most such fields are
+/// learned from the card again anyway. The value goes to the log, so it can
+/// be restored by hand.
+fn lenient_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let value = serde_norway::Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    match serde_norway::from_value::<T>(value.clone()) {
+        Ok(parsed) => Ok(Some(parsed)),
+        Err(e) => Ok(dropped_field(&value, &e.to_string())),
+    }
+}
+
+/// Logs a card field value that cannot be read, and reads it as absent.
+fn dropped_field<T>(value: &serde_norway::Value, reason: &str) -> Option<T> {
+    log::error!(
+        "config: ignoring a malformed card field value ({}): {}",
+        reason,
+        serde_norway::to_string(value).unwrap_or_default().trim()
+    );
+    None
 }
 
 /// `lenient_opt_string` for a field where an absent value is an empty string.
@@ -238,17 +267,21 @@ pub struct CardConfig {
     // default: a card typed in by hand before its ICCID is known
     #[serde(default, deserialize_with = "lenient_string")]
     pub iccid: String, // ICCID
+    #[serde(default, deserialize_with = "lenient_field")]
     pub expire: Option<u64>, // Expire date
     #[serde(default, deserialize_with = "lenient_opt_string")]
     pub name: Option<String>, // Custom card name (for ease of user identification)
     #[serde(default, deserialize_with = "lenient_opt_string")]
     pub t_protocol: Option<String>, // Card communication protocol "T0"/"T1"; auto-filled from ATR on first connection, may be overridden manually
+    #[serde(default, deserialize_with = "lenient_field")]
     pub card_type: Option<u8>, // typeOfTachographCardId: 1=Driver, 2=Workshop, 3=Control, 4=Company
+    #[serde(default, deserialize_with = "lenient_field")]
     pub structure_version: Option<(u8, u8)>, // cardStructureVersion (major, minor): major 0x00=Gen1, 0x01=Gen2; minor = data-element revision
     #[serde(default, deserialize_with = "lenient_opt_string")]
     pub company_name: Option<String>, // Company name (from EF_Identification, Company Card only)
     #[serde(default, deserialize_with = "lenient_opt_string")]
     pub company_address: Option<String>, // Company address (from EF_Identification, Company Card only)
+    #[serde(default, deserialize_with = "lenient_field")]
     pub last_auth: Option<(u64, bool)>, // Last completed authentication: (unix_timestamp, success_flag)
 }
 // UI Configuration structure, part of ConfigurationFile that contains data about how UI looks like.
@@ -465,6 +498,8 @@ cards:
   1234567890123456:
     iccid: "3333"
   EMPTYCARD0000003:
+  LISTCARD00000004:
+    - not a card
 "#;
         let cfg: ConfigurationFile = serde_norway::from_str(yaml).expect("lenient parse");
         assert_eq!(cfg.ident.as_deref(), Some("TBA1234567890123"));
@@ -473,9 +508,51 @@ cards:
             Some(DarkTheme::Auto)
         ));
         assert!(cfg.cards.contains_key("GOODCARD00000001"));
-        assert!(!cfg.cards.contains_key("BADCARD000000002"));
+        // a field of the wrong type costs the field, not the card
+        assert_eq!(cfg.cards["BADCARD000000002"].iccid, "2222");
+        assert_eq!(cfg.cards["BADCARD000000002"].expire, None);
         assert_eq!(cfg.cards["1234567890123456"].iccid, "3333");
         assert!(cfg.cards.contains_key("EMPTYCARD0000003"));
+        // an entry that is not a card at all is skipped
+        assert!(!cfg.cards.contains_key("LISTCARD00000004"));
+    }
+
+    #[test]
+    fn learned_card_fields_of_the_wrong_type_are_dropped_alone() {
+        let yaml = r#"
+cards:
+  CARD000000000001:
+    iccid: "1122334455667788"
+    name: Truck 7
+    card_type: 300
+    structure_version: [1]
+    last_auth: "yesterday"
+    t_protocol: [T1]
+  CARD000000000002:
+    iccid: "8899AABBCCDDEEFF"
+    expire: 1700000000
+    card_type: 4
+    structure_version: [1, 2]
+    last_auth: [1700000000, true]
+"#;
+        let cfg: ConfigurationFile = serde_norway::from_str(yaml).expect("lenient parse");
+        let bad = &cfg.cards["CARD000000000001"];
+        assert_eq!(bad.iccid, "1122334455667788");
+        assert_eq!(bad.name.as_deref(), Some("Truck 7"));
+        assert_eq!(bad.card_type, None);
+        assert_eq!(bad.structure_version, None);
+        assert_eq!(bad.last_auth, None);
+        assert_eq!(bad.t_protocol, None);
+        let good = &cfg.cards["CARD000000000002"];
+        assert_eq!(good.expire, Some(1700000000));
+        assert_eq!(good.card_type, Some(4));
+        assert_eq!(good.structure_version, Some((1, 2)));
+        assert_eq!(good.last_auth, Some((1700000000, true)));
+        // the frontend's JSON goes through the same rules
+        let card: CardConfig =
+            serde_json::from_str(r#"{"iccid":"1","expire":"soon","card_type":2}"#).expect("json");
+        assert_eq!(card.expire, None);
+        assert_eq!(card.card_type, Some(2));
     }
 
     #[test]
