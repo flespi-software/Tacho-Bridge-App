@@ -365,3 +365,29 @@ All notable changes to this project will be documented in this file.
 🆕 Features / Improvements
 
 - TLS failure advice by failure kind, TLS hint in the server refusal.
+
+### [0.8.4-beta.6] - 2026-12-16
+
+🛠 Fixes
+
+- Fixed rack cards running requests left over from a lost server connection, which held the slot and delayed the next authentication.
+- Fixed the update notification failing on every click after checking an update channel that was not saved yet. The install now shows its progress and reports a postponement as a warning.
+- Fixed a card disappearing from config.yaml on the next save when one of its fields held a value of the wrong type: only that field is dropped now.
+- Fixed a damaged config.yaml on a full disk getting the application a new identity: the original is put back when its repaired copy cannot be saved.
+- Fixed a T protocol set by hand in config.yaml being replaced with the one read from the card on its first connection.
+- Fixed a card added or renamed during a card list synchronization being silently dropped by the server copy: such a change now leads to the usual conflict question.
+- Fixed a rack card left unserved when two rack card lists from the server were applied at nearly the same time.
+- Fixed TBA_LOG with one module set to debug turning on debug logging for the whole application.
+- Fixed a red "cannot continue to operate" message staying on screen when only the log was written to another folder. The log and the configuration now have their own messages.
+- Fixed a reader card answering a repeated request number with the cached reply of a different request. Reader and rack cards now share one cache of repeated requests.
+
+🆕 Features / Improvements
+
+- Reader cards now run only server requests on the card, as rack cards do: any other message is ignored.
+- Added a guard against a headless instance and the window application running at the same time: the second one serves no cards and says why.
+- The extended debug log no longer contains raw card rack replies, only their digests.
+- Reduced log noise: a refused sign-in is logged once instead of on every retry, and removing a card that is not in a reader no longer logs a warning.
+- Reworked the application, reader and rack card connections to share one online state and reconnect schedule, with no change in behaviour.
+- Reworked the settings, card activity and card rack code to remove duplicates, with no change in behaviour.
+- Reworked the window code into smaller tested parts, with no change in behaviour. The authentication switch tooltip no longer mentions tokens.
+- Reworked the card rack monitor and the window setup code into smaller parts and brought the code comments up to date. An unchanged card rack presence report is no longer logged as a change.
