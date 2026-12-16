@@ -45,22 +45,15 @@ describe('applyReaderEvent', () => {
     expect(readers[0]?.online).toBe(true)
   })
 
-  it('keeps the session flags of the same card on a monitor event without them', () => {
+  it('takes the session flags of every state as they are', () => {
+    // The backend merges the flags: a state without them means none.
     const readers: Reader[] = []
     applyReaderEvent(readers, event({ online: true, authentication: true }))
     applyReaderEvent(readers, event({ online: null, authentication: null }))
-    expect(readers[0]?.online).toBe(true)
-    expect(readers[0]?.authentication).toBe(true)
-    // another card in the same reader starts without them
-    applyReaderEvent(readers, event({ iccid: 'FFEEDDCCBBAA9988', online: null }))
     expect(readers[0]?.online).toBeUndefined()
     expect(readers[0]?.authentication).toBeUndefined()
-  })
-
-  it('never keeps an authentication flag for an offline session', () => {
-    const readers: Reader[] = []
-    applyReaderEvent(readers, event({ online: true, authentication: true }))
-    applyReaderEvent(readers, event({ online: false }))
+    applyReaderEvent(readers, event({ online: false, authentication: false }))
+    expect(readers[0]?.online).toBe(false)
     expect(readers[0]?.authentication).toBe(false)
   })
 

@@ -1,11 +1,15 @@
 /**
  * The reader list of the board, kept from the backend's `global-cards-sync`
  * events. Pure functions over a plain array (the component passes its
- * reactive one), so the merging rules are unit tested apart from the UI.
+ * reactive one), so the list rules are unit tested apart from the UI.
  */
 import type { Reader } from './models'
 
-/** Payload of one `global-cards-sync` event. */
+/**
+ * Payload of one `global-cards-sync` event: the complete state of one reader.
+ * The backend merges the session flags its two emitters report separately
+ * (`merge_session_flags`), so a state is taken as it is.
+ */
 export type CardsSyncPayload = {
   iccid: string
   reader_name: string
@@ -76,24 +80,14 @@ export function applyReaderEvent(readers: Reader[], event: CardsSyncPayload): bo
     return true
   }
 
-  const iccid = event.iccid
-  // The PC/SC monitor reports a card without the session flags (null), the
-  // card's MQTT session reports only them: an event that does not carry the
-  // flags keeps those of the same card.
   const prev = index !== -1 ? readers[index] : undefined
-  const sameCard = iccid !== '' && prev?.iccid === iccid
   const next: Reader = {
     name,
     status: readerStatus(event.card_state),
-    iccid,
+    iccid: event.iccid,
     card_number: event.card_number,
-    online: event.online ?? (sameCard ? prev?.online : undefined),
-    // An offline session authenticates nothing: its flag is not inherited.
-    authentication:
-      event.online === false
-        ? false
-        : (event.authentication ?? (sameCard ? prev?.authentication : undefined)),
-    // every event carries it: the backend keeps it per card, not per emitter
+    online: event.online ?? undefined,
+    authentication: event.authentication ?? undefined,
     problem: event.problem ?? undefined,
   }
   if (prev) {

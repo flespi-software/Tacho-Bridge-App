@@ -88,6 +88,10 @@ pub fn is_reader_gone_state(card_state: &str) -> bool {
     card_state.contains("UNKNOWN") || card_state.contains("IGNORE")
 }
 
+/// Reports the state of one reader to the frontend and keeps it for the
+/// replay. The state sent is always complete: the session flags an event
+/// leaves out are merged in here (`merge_session_flags`), so the frontend
+/// takes every state as it is, live and after a reload alike.
 pub fn card_emit_event(
     event_name: &str,
     iccid: String,
@@ -101,6 +105,30 @@ pub fn card_emit_event(
     // The problem is read under it too, so a concurrent `set_card_problem` is never undone.
     let mut readers = crate::lock(&READER_STATES);
     let problem = crate::lock(&CARD_PROBLEMS).get(&card_number).cloned();
+
+    // A reader that left the bus is dropped from the UI for good.
+    if is_reader_gone_state(&card_state) {
+        readers.remove(&reader_name);
+        let payload = TachoState {
+            iccid,
+            reader_name,
+            card_state,
+            card_number,
+            online,
+            authentication,
+            problem,
+        };
+        emit_to_frontend(event_name, payload);
+        return;
+    }
+
+    let (online, authentication) = merge_session_flags(
+        readers.get(&reader_name),
+        &iccid,
+        &card_number,
+        online,
+        authentication,
+    );
     let payload = TachoState {
         iccid,
         reader_name,
@@ -110,14 +138,38 @@ pub fn card_emit_event(
         authentication,
         problem,
     };
-
-    // A reader that left the bus is dropped from the UI for good.
-    if is_reader_gone_state(&payload.card_state) {
-        readers.remove(&payload.reader_name);
-    } else {
-        readers.insert(payload.reader_name.clone(), payload.clone());
-    }
+    readers.insert(payload.reader_name.clone(), payload.clone());
     emit_to_frontend(event_name, payload);
+}
+
+/// The session flags of a new reader state. Neither emitter knows both: the
+/// PC/SC monitor reports a card without them, and the card's MQTT session
+/// reports `online` alone on connecting or losing the link. A flag an event
+/// leaves out keeps its value from the reader's last state of the same card:
+/// the same ICCID under the same card number. A card unlinked from its number
+/// (or linked to another one) is a new session and inherits nothing.
+/// An offline session authenticates nothing: `online: false` clears the
+/// authentication flag.
+fn merge_session_flags(
+    previous: Option<&TachoState>,
+    iccid: &str,
+    card_number: &str,
+    online: Option<bool>,
+    authentication: Option<bool>,
+) -> (Option<bool>, Option<bool>) {
+    let same_card = previous.filter(|p| {
+        !iccid.is_empty()
+            && !card_number.is_empty()
+            && p.iccid == iccid
+            && p.card_number == card_number
+    });
+    let merged_online = online.or_else(|| same_card.and_then(|p| p.online));
+    let merged_authentication = if online == Some(false) {
+        Some(false)
+    } else {
+        authentication.or_else(|| same_card.and_then(|p| p.authentication))
+    };
+    (merged_online, merged_authentication)
 }
 
 // Last reported state of every reader, keyed by reader name. A rescan
@@ -526,5 +578,134 @@ pub fn emit_current_rack_state() {
     let guard = crate::lock(&RACK_STATES);
     if !guard.is_empty() {
         emit_rack_states(guard.values().cloned().collect());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ICCID: &str = "0011223344556677";
+    const NUMBER: &str = "AAAA000000000001";
+
+    fn state(
+        iccid: &str,
+        card_number: &str,
+        online: Option<bool>,
+        auth: Option<bool>,
+    ) -> TachoState {
+        TachoState {
+            iccid: iccid.into(),
+            reader_name: "reader".into(),
+            card_state: "PRESENT".into(),
+            card_number: card_number.into(),
+            online,
+            authentication: auth,
+            problem: None,
+        }
+    }
+
+    #[test]
+    fn a_flag_left_out_keeps_the_value_of_the_same_card() {
+        let authenticating = state(ICCID, NUMBER, Some(true), Some(true));
+        // A monitor event carries neither flag.
+        assert_eq!(
+            merge_session_flags(Some(&authenticating), ICCID, NUMBER, None, None),
+            (Some(true), Some(true))
+        );
+        // The session reconnecting during an authentication reports `online` alone.
+        assert_eq!(
+            merge_session_flags(Some(&authenticating), ICCID, NUMBER, Some(true), None),
+            (Some(true), Some(true))
+        );
+        // A flag the event carries wins.
+        assert_eq!(
+            merge_session_flags(
+                Some(&authenticating),
+                ICCID,
+                NUMBER,
+                Some(true),
+                Some(false)
+            ),
+            (Some(true), Some(false))
+        );
+    }
+
+    #[test]
+    fn an_offline_session_authenticates_nothing() {
+        let authenticating = state(ICCID, NUMBER, Some(true), Some(true));
+        assert_eq!(
+            merge_session_flags(Some(&authenticating), ICCID, NUMBER, Some(false), None),
+            (Some(false), Some(false))
+        );
+        assert_eq!(
+            merge_session_flags(None, ICCID, NUMBER, Some(false), Some(true)),
+            (Some(false), Some(false))
+        );
+    }
+
+    #[test]
+    fn another_card_or_number_inherits_nothing() {
+        let online = state(ICCID, NUMBER, Some(true), Some(false));
+        // Another card in the same reader.
+        assert_eq!(
+            merge_session_flags(Some(&online), "FFEEDDCCBBAA9988", NUMBER, None, None),
+            (None, None)
+        );
+        // The same card unlinked from its number: the monitor reports it with
+        // no number, and the old session's flags must not come back.
+        assert_eq!(
+            merge_session_flags(Some(&online), ICCID, "", None, None),
+            (None, None)
+        );
+        // The same card linked to another number.
+        assert_eq!(
+            merge_session_flags(Some(&online), ICCID, "BBBB000000000002", None, None),
+            (None, None)
+        );
+        // A card read without an ICCID (a failed probe).
+        assert_eq!(
+            merge_session_flags(Some(&online), "", NUMBER, None, None),
+            (None, None)
+        );
+        // Nothing reported before.
+        assert_eq!(
+            merge_session_flags(None, ICCID, NUMBER, None, None),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn the_replay_keeps_the_merged_state() {
+        let reader = "TEST READER merged-replay";
+        let stored = || {
+            crate::lock(&READER_STATES)
+                .get(reader)
+                .map(|s| (s.online, s.authentication))
+        };
+        let emit = |online, auth| {
+            card_emit_event(
+                "global-cards-sync",
+                ICCID.into(),
+                reader.into(),
+                "PRESENT".into(),
+                NUMBER.into(),
+                online,
+                auth,
+            )
+        };
+        emit(Some(true), Some(true));
+        emit(Some(true), None);
+        assert_eq!(stored(), Some((Some(true), Some(true))));
+        card_emit_event(
+            "global-cards-sync",
+            String::new(),
+            reader.into(),
+            "State(CHANGED | UNKNOWN)".into(),
+            String::new(),
+            None,
+            None,
+        );
+        assert_eq!(stored(), None);
     }
 }
