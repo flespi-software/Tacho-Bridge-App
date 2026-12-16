@@ -397,3 +397,10 @@ All notable changes to this project will be documented in this file.
 🆕 Features / Improvements
 
 - Added a Linux build for 64-bit ARM computers such as the Raspberry Pi 3, 4 and 5.
+
+### [0.8.4-beta.8] - 2026-12-16
+
+🆕 Features / Improvements
+
+- Made the release builds safer and ready for GitHub's runner changes. Signing keys reach only the signing steps, the Linux builds run on Ubuntu 24.04 runners and still start on Ubuntu 22.04 and Debian 12, and re-running an older build no longer moves the update channels back.
+- Updated the libraries the application is built with to their latest compatible versions, including Tauri 2.13.1.
