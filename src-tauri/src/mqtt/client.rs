@@ -251,15 +251,18 @@ pub(crate) fn build_mqtt_client(
 /// Built here instead of with rumqttc's default config, which panics on any
 /// certificate of the system store it cannot read or parse: one odd entry
 /// would disable TLS on that machine. Those are skipped and logged instead.
-/// The crypto provider is installed explicitly: two are compiled in, so
-/// rustls' process default would be ambiguous.
+/// The crypto provider (aws-lc-rs) is given to this config alone, not taken
+/// from the process default: two providers are compiled in, and the default
+/// is whichever library installs one first (the updater installs ring when it
+/// finds none).
 fn tls_transport() -> rumqttc::Transport {
     static TRANSPORT: OnceLock<rumqttc::Transport> = OnceLock::new();
     TRANSPORT
         .get_or_init(|| {
-            // Err only when a provider is installed already — fine either way.
-            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-            let config = rustls::ClientConfig::builder()
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+            let config = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("aws-lc-rs supports the default TLS versions")
                 .with_root_certificates(system_root_certificates())
                 .with_no_client_auth();
             rumqttc::Transport::tls_with_config(rumqttc::TlsConfiguration::Rustls(Arc::new(config)))
