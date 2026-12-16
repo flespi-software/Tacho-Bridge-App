@@ -211,7 +211,9 @@ export function isCardsSyncStatus(raw: unknown): raw is CardsSyncStatus {
       return typeof p.cards === 'number'
     case 'taken':
       return (
-        typeof p.cards === 'number' && Array.isArray(p.changes) && p.changes.every(isCardsSyncChange)
+        typeof p.cards === 'number' &&
+        Array.isArray(p.changes) &&
+        p.changes.every(isCardsSyncChange)
       )
     case 'failed':
       return typeof p.message === 'string'
@@ -278,5 +280,22 @@ export function isCardConfigPayload(raw: unknown): raw is CardConfigPayload {
     typeof p.card_number === 'string' &&
     p.card_number.length > 0 &&
     (p.content === undefined || p.content === null || typeof p.content === 'object')
+  )
+}
+
+/** Why an install the user asked for did not happen (the `install_update` error). */
+export interface InstallRefusal {
+  /** `postponed`: try later. `failed`: try again. `withdrawn`: nothing to install. */
+  kind: 'postponed' | 'failed' | 'withdrawn'
+  message: string
+}
+
+/** Runtime guard for the `install_update` error. */
+export function isInstallRefusal(raw: unknown): raw is InstallRefusal {
+  if (!raw || typeof raw !== 'object') return false
+  const p = raw as Record<string, unknown>
+  return (
+    (p.kind === 'postponed' || p.kind === 'failed' || p.kind === 'withdrawn') &&
+    typeof p.message === 'string'
   )
 }

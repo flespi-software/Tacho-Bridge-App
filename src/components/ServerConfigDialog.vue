@@ -522,7 +522,8 @@ function onThemeSelected(mode: ThemeMode) {
 }
 
 // Forced update check. An available update raises the standard `update`
-// notification from the backend; here we only need to voice "up to date".
+// notification from the backend; here we only voice "up to date" and an
+// update found on a channel that is not saved yet.
 const checking = ref(false)
 const checkForUpdates = async () => {
   checking.value = true
@@ -533,6 +534,10 @@ const checkForUpdates = async () => {
     })
     if (result.status === 'up_to_date') {
       notifySuccess(`You are running the latest version (${result.version}).`)
+    } else if (result.status === 'available_after_save') {
+      // Found on the channel switched on screen: the install follows the
+      // saved channel, and saving it checks again and offers the update.
+      notifyWarn(`Version ${result.version} is available. Save the settings to install it.`)
     }
   } catch (error) {
     console.error('Update check failed:', error)

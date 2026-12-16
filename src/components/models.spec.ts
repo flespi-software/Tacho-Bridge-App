@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isCardsSyncConflict, isGlobalConfigServerPayload } from './models'
+import { isCardsSyncConflict, isGlobalConfigServerPayload, isInstallRefusal } from './models'
 
 describe('isGlobalConfigServerPayload', () => {
   it('accepts the backend payload, every value a string', () => {
@@ -41,5 +41,20 @@ describe('isCardsSyncConflict', () => {
     expect(isCardsSyncConflict({ ...conflict, server_cards: undefined })).toBe(false)
     expect(isCardsSyncConflict({ ...conflict, local_cards: null })).toBe(false)
     expect(isCardsSyncConflict([conflict])).toBe(false)
+  })
+})
+
+describe('isInstallRefusal', () => {
+  it('accepts every refusal kind the backend sends', () => {
+    for (const kind of ['postponed', 'failed', 'withdrawn']) {
+      expect(isInstallRefusal({ kind, message: 'why' })).toBe(true)
+    }
+  })
+
+  it('rejects a plain string, an unknown kind and a missing message', () => {
+    expect(isInstallRefusal('no pending update')).toBe(false)
+    expect(isInstallRefusal({ kind: 'other', message: 'why' })).toBe(false)
+    expect(isInstallRefusal({ kind: 'failed' })).toBe(false)
+    expect(isInstallRefusal(null)).toBe(false)
   })
 })

@@ -51,14 +51,34 @@ enum InstallError {
     /// A card authentication is in progress; nothing failed, try later.
     Postponed(String),
     Failed(String),
+    /// Nothing installable is parked any more (dropped after a channel
+    /// change or an up-to-date check): a retry cannot succeed.
+    Withdrawn(String),
 }
 
-impl From<InstallError> for String {
+/// An install the user asked for that did not happen, as the frontend gets
+/// it: `kind` tells whether the update toast is worth showing again.
+#[derive(serde::Serialize)]
+pub struct InstallRefusal {
+    /// "postponed" | "failed" | "withdrawn"
+    kind: &'static str,
+    message: String,
+}
+
+impl From<InstallError> for InstallRefusal {
     fn from(e: InstallError) -> Self {
-        match e {
-            InstallError::Postponed(e) | InstallError::Failed(e) => e,
-        }
+        let (kind, message) = match e {
+            InstallError::Postponed(message) => ("postponed", message),
+            InstallError::Failed(message) => ("failed", message),
+            InstallError::Withdrawn(message) => ("withdrawn", message),
+        };
+        Self { kind, message }
     }
+}
+
+/// The update channel saved in the settings: `true` for pre-releases.
+fn saved_beta() -> bool {
+    crate::config::get_from_cache(crate::config::CacheSection::Updates, "beta_updates") == "true"
 }
 
 /// Backoff before retrying a failed install: 10 min, 20, 40, 80 …
@@ -104,7 +124,8 @@ const BETA_MANIFEST_URL: &str =
 /// Outcome of a manifest check, consumed by the settings dialog.
 #[derive(Clone, serde::Serialize)]
 pub struct CheckResult {
-    /// "update_available" | "up_to_date"
+    /// "update_available" | "up_to_date" | "available_after_save" (found on
+    /// the channel selected in the dialog but not saved yet: nothing is parked)
     pub status: &'static str,
     /// The available version, or the running one when already up to date.
     pub version: String,
@@ -115,15 +136,16 @@ pub struct CheckResult {
 /// the update is parked in `PENDING_UPDATE` for `install_update`.
 /// `beta_override` lets the settings dialog check the channel currently
 /// selected on screen, even before it has been saved; `None` uses the
-/// persisted setting.
+/// persisted setting. A check of an unsaved channel only reports what it
+/// found: it parks, announces and drops nothing, because an install follows
+/// the saved channel (a toast it could not honor would fail on every click).
 async fn perform_check(
     app: &AppHandle,
     beta_override: Option<bool>,
 ) -> Result<CheckResult, String> {
-    let beta = beta_override.unwrap_or_else(|| {
-        crate::config::get_from_cache(crate::config::CacheSection::Updates, "beta_updates")
-            == "true"
-    });
+    let saved = saved_beta();
+    let beta = beta_override.unwrap_or(saved);
+    let preview = beta != saved;
 
     let updater = if beta {
         let url = BETA_MANIFEST_URL
@@ -143,8 +165,9 @@ async fn perform_check(
     };
 
     log::info!(
-        "{TAG} phase=check status=start channel={}",
-        if beta { "beta" } else { "stable" }
+        "{TAG} phase=check status=start channel={}{}",
+        if beta { "beta" } else { "stable" },
+        if preview { " unsaved_channel=true" } else { "" }
     );
 
     // The request timeout covers a stalled transfer; this outer bound also
@@ -165,6 +188,12 @@ async fn perform_check(
                 env!("CARGO_PKG_VERSION"),
                 version
             );
+            if preview {
+                return Ok(CheckResult {
+                    status: "available_after_save",
+                    version,
+                });
+            }
             let already_announced = {
                 let mut guard = PENDING_UPDATE.lock().await;
                 // The same version found again keeps its install history: a
@@ -213,13 +242,17 @@ async fn perform_check(
             // so anything still parked is stale — typically a pre-release
             // parked while beta was on, which must not be installed now that
             // the check answers for stable. Leaving it would let the auto-loop
-            // install a build the user opted out of.
-            if let Some(stale) = PENDING_UPDATE.lock().await.take() {
-                log::info!(
-                    "{TAG} phase=check status=dropped_stale_pending version={} parked_channel={}",
-                    stale.update.version,
-                    if stale.beta { "beta" } else { "stable" }
-                );
+            // install a build the user opted out of. Not after a check of an
+            // unsaved channel: it says nothing about the saved one.
+            if !preview {
+                if let Some(stale) = PENDING_UPDATE.lock().await.take() {
+                    log::info!(
+                        "{TAG} phase=check status=dropped_stale_pending version={} parked_channel={}",
+                        stale.update.version,
+                        if stale.beta { "beta" } else { "stable" }
+                    );
+                    withdraw_update();
+                }
             }
             Ok(CheckResult {
                 status: "up_to_date",
@@ -313,9 +346,7 @@ pub async fn auto_update_loop(app: AppHandle) {
         // The channel the user is on right now. A parked update from the other
         // channel is discarded rather than installed: flipping beta off must
         // not leave a pre-release queued for unattended install.
-        let beta_now =
-            crate::config::get_from_cache(crate::config::CacheSection::Updates, "beta_updates")
-                == "true";
+        let beta_now = saved_beta();
         let (version, prior_attempts, announce) = {
             let mut guard = PENDING_UPDATE.lock().await;
             let Some(pending) = guard.as_mut() else {
@@ -337,6 +368,7 @@ pub async fn auto_update_loop(app: AppHandle) {
                     if beta_now { "beta" } else { "stable" }
                 );
                 *guard = None;
+                withdraw_update();
                 continue;
             }
             // Respect the backoff after a failed attempt so a permanently
@@ -407,6 +439,8 @@ pub async fn auto_update_loop(app: AppHandle) {
                 log::error!("{TAG} phase=auto_install status=failed version={version} err={e}");
                 record_install_failure(&version).await;
             }
+            // Dropped meanwhile (a check or a channel change): already logged.
+            Err(InstallError::Withdrawn(_)) => {}
         }
     }
 }
@@ -452,8 +486,10 @@ pub fn get_changelog() -> &'static str {
 /// Downloads and installs the pending update, then restarts the application.
 /// Invoked from the frontend when the user accepts the update notification.
 #[tauri::command]
-pub async fn install_update(app: AppHandle) -> Result<(), String> {
-    install_parked(&app, false).await.map_err(String::from)
+pub async fn install_update(app: AppHandle) -> Result<(), InstallRefusal> {
+    install_parked(&app, false)
+        .await
+        .map_err(InstallRefusal::from)
 }
 
 /// Set while the bundle is being replaced: an exit in the middle could leave it half-written.
@@ -488,18 +524,20 @@ async fn install_parked(app: &AppHandle, unattended: bool) -> Result<(), Install
     // only reappear after a fresh network check. The slot is cleared explicitly
     // on success, just before the restart.
     let update = {
-        let guard = PENDING_UPDATE.lock().await;
-        let pending = guard
-            .as_ref()
-            .ok_or_else(|| InstallError::Failed("no pending update".to_string()))?;
+        let mut guard = PENDING_UPDATE.lock().await;
+        let pending = guard.as_ref().ok_or_else(|| {
+            InstallError::Withdrawn("the update is no longer available".to_string())
+        })?;
         // A pre-release parked before the user went back to stable is not installed
         // by a click on its old notification either (the auto-loop drops it the same way).
-        let beta_now =
-            crate::config::get_from_cache(crate::config::CacheSection::Updates, "beta_updates")
-                == "true";
-        if pending.beta != beta_now {
-            return Err(InstallError::Failed(
-                "the update channel changed; check for updates again".to_string(),
+        if pending.beta != saved_beta() {
+            log::info!(
+                "{TAG} phase=install status=dropped version={} reason=channel_changed",
+                pending.update.version
+            );
+            *guard = None;
+            return Err(InstallError::Withdrawn(
+                "the update channel changed, check for updates again".to_string(),
             ));
         }
         pending.update.clone()
@@ -605,13 +643,28 @@ fn announce_update(version: &str) {
     );
 }
 
+/// Tells the frontend the announced update is gone, so its sticky toast does
+/// not offer an install that can only fail.
+fn withdraw_update() {
+    emit_notification_event(
+        "global-notification",
+        NotificationPayload {
+            notification_type: "update_withdrawn".to_string(),
+            message: String::new(),
+        },
+    );
+}
+
 /// Re-announces a parked update to a freshly loaded webview: the startup
 /// check usually finishes before the frontend listens for notifications.
+/// Not one of the other channel: installing it would be refused.
 pub async fn replay_pending_update() {
+    let saved = saved_beta();
     let version = PENDING_UPDATE
         .lock()
         .await
         .as_ref()
+        .filter(|pending| pending.beta == saved)
         .map(|pending| pending.update.version.clone());
     if let Some(version) = version {
         announce_update(&version);

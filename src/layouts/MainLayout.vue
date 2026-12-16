@@ -71,6 +71,7 @@ import {
   isCardsSyncConflict,
   isCardsSyncStatus,
   isGlobalConfigServerPayload,
+  isInstallRefusal,
   parseThemeMode,
   type CardsSyncConflict,
   type CardsSyncStatus,
@@ -78,6 +79,7 @@ import {
 } from '@/components/models'
 import { invoke } from '@tauri-apps/api/core'
 import 'animate.css'
+import { notifyError, notifyWarn, TOAST_LONG } from '@/composables/notify'
 import ServerConfigDialog from '@/components/ServerConfigDialog.vue'
 import CredentialsPromptDialog from '@/components/CredentialsPromptDialog.vue'
 import CardsSyncDialog from '@/components/CardsSyncDialog.vue'
@@ -133,10 +135,13 @@ const { on } = useTauriListeners()
 const ACCESS_NOTIFICATION_TEXT =
   "The application cannot access the directory '~/Documents/tba' and cannot continue to operate. Perhaps such a directory has already been created by another version of the program, therefore it has local access restrictions. A possible solution may be: rename the current directory, for example, to tba1 and restart the application. It will create a new directory with the necessary access rights."
 
-/// The update toast. Clicking an action dismisses it, so a failed install
-/// brings it back: the backend announces a version only once.
+// The update toast, closed when the backend withdraws the update.
+let dismissUpdate: (() => void) | null = null
+
+/// The update toast. Clicking an action dismisses it, so an install that can
+/// be retried brings it back: the backend announces a version only once.
 function showUpdateNotification(message: string): void {
-  Notify.create({
+  dismissUpdate = Notify.create({
     message: message || 'Application update is available.',
     color: 'primary',
     position: 'bottom',
@@ -150,17 +155,35 @@ function showUpdateNotification(message: string): void {
         label: 'Install & restart',
         color: 'white',
         handler: () => {
-          void invoke('install_update').catch((e) => {
-            // On success the app restarts and this never runs.
-            console.error('install_update failed:', e)
-            Notify.create({
-              message: `Update installation failed: ${String(e)}`,
-              color: 'red',
-              position: 'bottom',
-              timeout: 8000,
-            })
-            showUpdateNotification(message)
+          // The download alone can take minutes: say something is going on.
+          const dismissProgress = Notify.create({
+            message: 'Downloading and installing the update…',
+            spinner: true,
+            color: 'primary',
+            position: 'bottom',
+            timeout: 0,
           })
+          invoke('install_update')
+            .catch((e: unknown) => {
+              // On success the app restarts and this never runs.
+              console.error('install_update failed:', e)
+              const refusal = isInstallRefusal(e) ? e : { kind: 'failed', message: String(e) }
+              if (refusal.kind === 'withdrawn') {
+                notifyWarn(
+                  `The update cannot be installed: ${refusal.message}`,
+                  undefined,
+                  TOAST_LONG,
+                )
+                return
+              }
+              if (refusal.kind === 'postponed') {
+                notifyWarn(`The update is postponed: ${refusal.message}`, undefined, TOAST_LONG)
+              } else {
+                notifyError(`Update installation failed: ${refusal.message}`, undefined, TOAST_LONG)
+              }
+              showUpdateNotification(message)
+            })
+            .finally(dismissProgress)
         },
       },
       { label: 'Later', color: 'white' },
@@ -312,6 +335,13 @@ const NOTIFICATION_HANDLERS: Record<string, (message: string) => void> = {
   // Backend message names the new version; install_update downloads,
   // verifies the signature, installs and restarts the app.
   update: showUpdateNotification,
+
+  // The announced update is gone (the channel changed, or a check found
+  // nothing newer): its toast would only offer an install that fails.
+  update_withdrawn: () => {
+    dismissUpdate?.()
+    dismissUpdate = null
+  },
 
   // Backend message names the COM port occupied by another application.
   // Grouped: every webview reload replays it, and one toast is enough.
