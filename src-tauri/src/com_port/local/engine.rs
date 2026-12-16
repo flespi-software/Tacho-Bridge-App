@@ -80,7 +80,9 @@ async fn identify(
             None => {
                 // The reply is what tells a damaged or foreign card from a
                 // profile that does not fit the reader. Its bytes are device
-                // protocol: only the debug log the server switches on has them.
+                // protocol: the debug log the server switches on gets a digest
+                // to tell replies apart, the bytes stay at trace (see
+                // `logger::set_extended_debug`).
                 log::warn!(
                     "{} [LOCAL] status=identify_reply_rejected slot={} step={} rx_bytes={}",
                     log_header,
@@ -89,6 +91,12 @@ async fn identify(
                     reply.len()
                 );
                 log::debug!(
+                    "{} [LOCAL] identify_reply_rejected slot={} digest={}",
+                    log_header,
+                    slot,
+                    crate::debug_log::frame_digest(&exchange.resp_hex)
+                );
+                log::trace!(
                     "{} [LOCAL] identify_reply_rejected slot={} reply={}",
                     log_header,
                     slot,
