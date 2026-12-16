@@ -152,9 +152,107 @@ pub(super) fn process_session_start_mqtt_hex(atr_hex: String, protocol: &str) ->
     .to_string()
 }
 
+/// The last request a session answered and its reply, by request id. The
+/// server re-sends a request with the same id when it does not get a timely
+/// reply: re-running it would replay a stateful exchange on the card (and
+/// the duplicate reply would be rejected anyway), so the cached reply goes
+/// out instead. Shared by the reader and the rack card sessions, which serve
+/// the same wire contract. Cleared on every CONNACK: a new MQTT session
+/// restarts the server-side request_id counter at 1.
+///
+/// A reply also records the `generation` of the card state it was produced
+/// against (the reader session bumps it on every card reset, the rack passes
+/// 0): a reply captured before a reset is never replayed after one, it would
+/// describe a card state that no longer exists.
+#[derive(Default)]
+pub(crate) struct ReplyCache {
+    last: Option<CachedReply>,
+}
+
+struct CachedReply {
+    request_id: u64,
+    request: Vec<u8>,
+    reply: String,
+    generation: u64,
+}
+
+/// What the cache says about an incoming request.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CacheLookup {
+    /// A new request.
+    Miss,
+    /// A repeat of the request just answered: send this reply again.
+    Replay(String),
+    /// The id just answered, with other request bytes.
+    Conflict,
+    /// An id older than the last one answered: a late duplicate.
+    Stale,
+    /// A repeat of a request answered before a card reset: run it again.
+    Outdated,
+}
+
+impl ReplyCache {
+    pub(crate) fn lookup(
+        &self,
+        request_id: Option<u64>,
+        request: &[u8],
+        generation: u64,
+    ) -> CacheLookup {
+        let (Some(id), Some(last)) = (request_id, &self.last) else {
+            return CacheLookup::Miss;
+        };
+        if id < last.request_id {
+            CacheLookup::Stale
+        } else if id > last.request_id {
+            CacheLookup::Miss
+        } else if request != last.request.as_slice() {
+            CacheLookup::Conflict
+        } else if generation != last.generation {
+            CacheLookup::Outdated
+        } else {
+            CacheLookup::Replay(last.reply.clone())
+        }
+    }
+
+    /// Caches the reply of a request so a repeat of it is answered from here.
+    pub(crate) fn store(&mut self, request_id: u64, request: &[u8], reply: &str, generation: u64) {
+        self.last = Some(CachedReply {
+            request_id,
+            request: request.to_vec(),
+            reply: reply.to_string(),
+            generation,
+        });
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.last = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_cache_replays_only_the_last_request_of_the_same_card_state() {
+        let mut cache = ReplyCache::default();
+        assert_eq!(cache.lookup(Some(3), b"a", 0), CacheLookup::Miss);
+        cache.store(3, b"a", "reply", 0);
+        assert_eq!(
+            cache.lookup(Some(3), b"a", 0),
+            CacheLookup::Replay("reply".to_string())
+        );
+        // the same id with other bytes, an older id
+        assert_eq!(cache.lookup(Some(3), b"b", 0), CacheLookup::Conflict);
+        assert_eq!(cache.lookup(Some(2), b"a", 0), CacheLookup::Stale);
+        // a newer id, or a request without one, is new
+        assert_eq!(cache.lookup(Some(4), b"a", 0), CacheLookup::Miss);
+        assert_eq!(cache.lookup(None, b"a", 0), CacheLookup::Miss);
+        // the card was reset since: the reply describes a state that is gone
+        assert_eq!(cache.lookup(Some(3), b"a", 1), CacheLookup::Outdated);
+        cache.clear();
+        assert_eq!(cache.lookup(Some(3), b"a", 0), CacheLookup::Miss);
+    }
 
     #[test]
     fn process_session_start_mqtt_hex_reports_payload_and_protocol() {

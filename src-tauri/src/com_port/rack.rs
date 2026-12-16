@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use tauri::async_runtime;
 
-use crate::mqtt::{request_id_from_topic, request_to_response_topic};
+use crate::mqtt::{request_id_from_topic, request_to_response_topic, CacheLookup, ReplyCache};
 
 use super::cards::{
     bump_card_epoch, handle_cards_set, parse_cards_set, start_rack_watch, stop_all_rack_watches,
@@ -512,57 +512,21 @@ pub(super) async fn publish_reply(
     }
 }
 
-/// Per-connection idempotency slot: the last request id answered and the reply
-/// sent for it. The server re-sends a request with the same id when it does not
-/// get a timely response; kept together so it can be threaded through as one
-/// argument and reset as one unit on CONNACK. Also parks the retained serial
-/// operation (`serial_hold_ms`) of this MQTT owner between server round trips.
+/// Per-connection idempotency slot: the reply cache of the serial requests
+/// (see `ReplyCache`), kept with the retained serial operation
+/// (`serial_hold_ms`) of this MQTT owner between server round trips, so both
+/// are threaded through as one argument and reset as one unit on CONNACK.
 #[derive(Default)]
 pub(super) struct IdempotencySlot {
-    last_request_id: Option<u64>,
-    last_request_payload: Vec<u8>,
-    last_response_payload: Option<String>,
+    replies: ReplyCache,
     lease: Option<SerialLease>,
 }
 
-/// What a repeated or outdated request id gets instead of a new exchange.
-enum Replay {
-    /// Same id and payload as the last request: its reply (`None` when it answered nothing).
-    Cached(Option<String>),
-    /// Same id with other payload bytes.
-    Conflict,
-    /// An id older than the last one answered.
-    Stale,
-}
-
 impl IdempotencySlot {
-    /// Forgets the cached reply — called on a new MQTT session, where the
-    /// server-side request_id counter restarts at 1.
+    /// Forgets the cached reply and the retained operation — called on a new
+    /// MQTT session, where the server-side request_id counter restarts at 1.
     pub(super) fn reset(&mut self) {
         *self = Self::default();
-    }
-
-    /// The replay a request id gets from the cache, `None` when it is a new request.
-    fn replay(&self, req_id: Option<u64>, payload: &[u8]) -> Option<Replay> {
-        let (id, last) = (req_id?, self.last_request_id?);
-        if id == last {
-            Some(if payload == self.last_request_payload.as_slice() {
-                Replay::Cached(self.last_response_payload.clone())
-            } else {
-                Replay::Conflict
-            })
-        } else if id < last {
-            Some(Replay::Stale)
-        } else {
-            None
-        }
-    }
-
-    /// Caches the reply of a request so a repeat of it never touches the wire again.
-    fn remember(&mut self, req_id: u64, payload: &[u8], reply: &str) {
-        self.last_request_id = Some(req_id);
-        self.last_request_payload = payload.to_vec();
-        self.last_response_payload = Some(reply.to_string());
     }
 
     /// Ends whatever retained operation is parked here, freeing the port it
@@ -762,19 +726,19 @@ pub(super) async fn run_serial_request(
         idempotency.release_lease(id);
         return None;
     }
-    match idempotency.replay(req_id, payload) {
-        Some(Replay::Cached(reply)) => {
+    // The rack has no card generation of its own: a reset is a request too.
+    match idempotency.replies.lookup(req_id, payload, 0) {
+        CacheLookup::Replay(reply) => {
             log::debug!(
-                "{} [XCHG] req={} status=replayed_from_cache has_reply={}",
+                "{} [XCHG] req={} status=replayed_from_cache",
                 log_header,
-                req_id.unwrap_or(0),
-                reply.is_some()
+                req_id.unwrap_or(0)
             );
-            return reply.map(|reply| (resp_topic, reply));
+            return Some((resp_topic, reply));
         }
-        Some(Replay::Conflict) => return failure(&resp_topic, SERIAL_ERR_REQUEST_CONFLICT),
-        Some(Replay::Stale) => return failure(&resp_topic, SERIAL_ERR_STALE_REQUEST),
-        None => {}
+        CacheLookup::Conflict => return failure(&resp_topic, SERIAL_ERR_REQUEST_CONFLICT),
+        CacheLookup::Stale => return failure(&resp_topic, SERIAL_ERR_STALE_REQUEST),
+        CacheLookup::Miss | CacheLookup::Outdated => {}
     }
     let Some(parsed) = parse_envelope(&json) else {
         // A `serial_cmd` of the wrong type is still a request: it gets its reply.
@@ -876,7 +840,7 @@ pub(super) async fn run_serial_request(
     let resp_payload = exchange.to_payload();
     // Even a failed read may follow a completed write; a duplicate must never repeat it.
     if let Some(id) = req_id {
-        idempotency.remember(id, payload, &resp_payload);
+        idempotency.replies.store(id, payload, &resp_payload, 0);
     }
     Some((resp_topic, resp_payload))
 }
@@ -945,19 +909,11 @@ mod tests {
     }
 
     #[test]
-    fn replay_answers_repeats_conflicts_and_stale_ids_from_the_cache() {
+    fn a_reset_slot_forgets_the_cached_reply() {
         let mut slot = IdempotencySlot::default();
-        assert!(slot.replay(Some(3), b"a").is_none());
-        slot.remember(3, b"a", "reply");
-        assert!(
-            matches!(slot.replay(Some(3), b"a"), Some(Replay::Cached(Some(reply))) if reply == "reply")
-        );
-        assert!(matches!(slot.replay(Some(3), b"b"), Some(Replay::Conflict)));
-        assert!(matches!(slot.replay(Some(2), b"a"), Some(Replay::Stale)));
-        assert!(slot.replay(Some(4), b"a").is_none());
-        assert!(slot.replay(None, b"a").is_none());
+        slot.replies.store(3, b"a", "reply", 0);
         slot.reset();
-        assert!(slot.replay(Some(3), b"a").is_none());
+        assert_eq!(slot.replies.lookup(Some(3), b"a", 0), CacheLookup::Miss);
     }
 
     #[test]

@@ -10,7 +10,7 @@
 //!   latest APDU of the session got a reply (`last_exchange_ok`), whether the
 //!   UI was told it is busy (`busy_announced`), and the generation of its
 //!   physical state, bumped on every reset;
-//! - the idempotency cache of the last reply (`ReplyCache`).
+//! - the idempotency cache of the last reply (`topics::ReplyCache`).
 
 use std::ffi::{CStr, CString};
 use std::ops::ControlFlow;
@@ -39,7 +39,7 @@ use super::client::{build_mqtt_client, log_connection_failure, Link, MQTT_KEEP_A
 use super::teardown::{shutdown_connections, SHUTDOWN_REASON_STALE_ENTRY_REPLACED};
 use super::topics::{
     card_status, process_rapdu_mqtt_hex, process_session_start_mqtt_hex, request_id_from_topic,
-    request_to_response_topic, StatusAnswers,
+    request_to_response_topic, CacheLookup, ReplyCache, StatusAnswers,
 };
 
 const GLOBAL_CARDS_SYNC_EVENT: &str = "global-cards-sync";
@@ -288,67 +288,6 @@ fn log_task_pool(task_pool: &[ProcessingCard]) {
             card.reader_name.as_deref().unwrap_or("unknown"),
             card.atr.as_deref().unwrap_or("unknown"),
         );
-    }
-}
-
-/// Idempotency of the current MQTT connection. The server re-sends a command
-/// with the same request_id when it does not get a timely reply. The last
-/// answered id and its reply are kept so a repeated request re-sends the
-/// cached reply instead of re-running the card: replaying a stateful
-/// authentication APDU can corrupt the card state, and the duplicate reply
-/// would be rejected by the server anyway. Cleared on every CONNACK, because
-/// a new MQTT session restarts the server-side request_id counter at 1.
-///
-/// The reply records the card generation it was produced against (see
-/// `CardSession::card_generation`): a reply captured before a reset can never
-/// be replayed after one, it would describe a card state that no longer
-/// exists. Resets happen without the MQTT session dropping, so the CONNACK
-/// clear is not enough on its own.
-#[derive(Default)]
-struct ReplyCache {
-    last: Option<CachedReply>,
-}
-
-struct CachedReply {
-    request_id: u64,
-    payload: String,
-    generation: u64,
-}
-
-/// What the cache says about an incoming request.
-enum CacheLookup {
-    /// A new request: run it on the card.
-    Miss,
-    /// A repeat of the request just answered: re-send this reply.
-    Replay(String),
-    /// A repeat of a request answered before a card reset: run it again.
-    Stale,
-}
-
-impl ReplyCache {
-    fn lookup(&self, request_id: Option<u64>, generation: u64) -> CacheLookup {
-        match (&self.last, request_id) {
-            (Some(last), Some(id)) if last.request_id == id => {
-                if last.generation == generation {
-                    CacheLookup::Replay(last.payload.clone())
-                } else {
-                    CacheLookup::Stale
-                }
-            }
-            _ => CacheLookup::Miss,
-        }
-    }
-
-    fn store(&mut self, request_id: u64, payload: &str, generation: u64) {
-        self.last = Some(CachedReply {
-            request_id,
-            payload: payload.to_string(),
-            generation,
-        });
-    }
-
-    fn clear(&mut self) {
-        self.last = None;
     }
 }
 
@@ -709,7 +648,14 @@ impl CardSession {
         let response_topic = request_to_response_topic(topic);
 
         let request_id = request_id_from_topic(topic);
-        match self.replies.lookup(request_id, self.card_generation) {
+        // The rack path refuses a conflicting or older id with an error of
+        // its serial contract. An APDU reply has no such error, and refusing
+        // would stall a server whose counter restarted without a new MQTT
+        // session: those run on the card as new requests.
+        match self
+            .replies
+            .lookup(request_id, &publish.payload, self.card_generation)
+        {
             CacheLookup::Miss => {}
             CacheLookup::Replay(cached) => {
                 log::warn!(
@@ -720,7 +666,7 @@ impl CardSession {
                 self.publish_reply(response_topic, cached);
                 return;
             }
-            CacheLookup::Stale => {
+            CacheLookup::Outdated => {
                 log::warn!(
                     "{} duplicate request_id={:?} predates a card reset: \
                      re-running it on the card instead of replaying the cache",
@@ -728,6 +674,21 @@ impl CardSession {
                     request_id
                 );
                 self.replies.clear();
+            }
+            CacheLookup::Conflict => {
+                log::warn!(
+                    "{} request_id={:?} repeated with another request: running it as a new one",
+                    self.log_header,
+                    request_id
+                );
+                self.replies.clear();
+            }
+            CacheLookup::Stale => {
+                log::warn!(
+                    "{} request_id={:?} is older than the last one answered: running it",
+                    self.log_header,
+                    request_id
+                );
             }
         }
 
@@ -774,7 +735,8 @@ impl CardSession {
         // re-sends. Same rule the rack path applies via SerialExchange::is_ok().
         if let Some(id) = request_id {
             if !reply.payload.is_empty() && !reply.failed {
-                self.replies.store(id, &reply.payload, self.card_generation);
+                self.replies
+                    .store(id, &publish.payload, &reply.payload, self.card_generation);
             }
         }
         self.publish_reply(response_topic, reply.payload);
@@ -1040,25 +1002,5 @@ impl CardSession {
         self.auth_process = true;
         self.last_exchange_ok = Some(true);
         (rapdu, false)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reply_cache_replays_only_the_last_id_of_the_same_card_state() {
-        let mut cache = ReplyCache::default();
-        assert!(matches!(cache.lookup(Some(1), 0), CacheLookup::Miss));
-        cache.store(1, "reply", 0);
-        assert!(matches!(cache.lookup(Some(1), 0), CacheLookup::Replay(ref r) if r == "reply"));
-        // another id, or a request without one, is new
-        assert!(matches!(cache.lookup(Some(2), 0), CacheLookup::Miss));
-        assert!(matches!(cache.lookup(None, 0), CacheLookup::Miss));
-        // the card was reset since: the reply describes a state that is gone
-        assert!(matches!(cache.lookup(Some(1), 1), CacheLookup::Stale));
-        cache.clear();
-        assert!(matches!(cache.lookup(Some(1), 0), CacheLookup::Miss));
     }
 }

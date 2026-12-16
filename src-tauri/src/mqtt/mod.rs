@@ -35,5 +35,6 @@ pub(crate) use credentials::{
 pub(crate) use teardown::SHUTDOWN_REASON_APP_CONNECTION_REPLACED;
 pub use teardown::{remove_connections, remove_connections_all, shutdown_connections};
 pub(crate) use topics::{
-    card_status, request_id_from_topic, request_to_response_topic, StatusAnswers,
+    card_status, request_id_from_topic, request_to_response_topic, CacheLookup, ReplyCache,
+    StatusAnswers,
 };
