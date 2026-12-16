@@ -1,0 +1,71 @@
+name: Re-run builds that got no runner
+
+# GitHub sometimes finds no runner for a job (macOS arm64 most of all): after
+# about 15 min of trying it cancels the job, which never ran a step, and the
+# release is skipped. This re-runs such a build once, as a person would with
+# `gh run rerun <id> --failed`: only the jobs that got no runner run again,
+# then the release, with the version of the first attempt.
+#
+# A `workflow_run` workflow only runs from the default branch, so this file
+# must be on master as well. The name below is the `name:` of build.yml and
+# has to follow it if that ever changes.
+on:
+  workflow_run:
+    workflows: ["Build TBA (Windows amd64 + Ubuntu 22.04 amd64/arm64 + macOS universal)"]
+    types: [completed]
+
+# Reads job details and starts the re-run. Nothing of the repository is
+# checked out or run here.
+permissions:
+  actions: write
+
+jobs:
+  rerun:
+    name: Re-run the jobs that got no runner
+    # Branch pushes only, the first attempt only: a second shortage in a row
+    # is left to a person.
+    if: >-
+      github.event.workflow_run.conclusion == 'failure'
+      && github.event.workflow_run.event == 'push'
+      && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check the failed jobs and re-run them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+        run: |
+          set -euo pipefail
+
+          # A newer push supersedes this build: its own run releases a newer
+          # version, and a re-run waiting for it would only add an older one.
+          newest=$(gh api -X GET "repos/$GH_REPO/actions/workflows/$WORKFLOW_ID/runs" \
+            -f branch="$BRANCH" -f event=push -f per_page=1 --jq '.workflow_runs[0].id')
+          if [ "$newest" != "$RUN_ID" ]; then
+            echo "::notice::Run $RUN_ID is not the newest build of $BRANCH (that is $newest), not re-run"
+            exit 0
+          fi
+
+          # A job that got no runner never started: no runner name, no steps.
+          # A job that ran and failed always has a runner, so any such job
+          # means a real failure, which a re-run would only repeat.
+          failed=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
+                   | {name, starved: ((.runner_name // "") == "" and (.steps | length) == 0)}]')
+          echo "Failed jobs of run $RUN_ID: $failed"
+          if [ "$(jq 'length' <<< "$failed")" -eq 0 ]; then
+            echo "::notice::Run $RUN_ID has no failed job, not re-run"
+            exit 0
+          fi
+          if [ "$(jq 'all(.starved)' <<< "$failed")" != "true" ]; then
+            echo "::notice::Run $RUN_ID failed in a job that ran, not re-run"
+            exit 0
+          fi
+
+          echo "::notice::Re-running run $RUN_ID of $BRANCH: $(jq -r 'map(.name) | join(", ")' <<< "$failed") got no runner"
+          gh run rerun "$RUN_ID" --failed
