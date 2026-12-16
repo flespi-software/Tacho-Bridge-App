@@ -533,6 +533,7 @@ impl CardSession {
         set_rack_card_state(&self.iccid, false, false);
         let reconnect_delay_secs = self.backoff.failed();
         crate::mqtt::log_connection_failure(
+            crate::mqtt::Link::Card,
             &self.log_header,
             "MQTT",
             transition,

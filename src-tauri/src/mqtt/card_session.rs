@@ -35,7 +35,7 @@ use crate::smart_card::{
 };
 
 use super::activity::touch_card_activity;
-use super::client::{build_mqtt_client, log_connection_failure, MQTT_KEEP_ALIVE_SECS};
+use super::client::{build_mqtt_client, log_connection_failure, Link, MQTT_KEEP_ALIVE_SECS};
 use super::teardown::{shutdown_connections, SHUTDOWN_REASON_STALE_ENTRY_REPLACED};
 use super::topics::{
     card_status, process_rapdu_mqtt_hex, process_session_start_mqtt_hex, request_id_from_topic,
@@ -661,6 +661,7 @@ impl CardSession {
         // only for genuinely unexpected failures.
         let reconnect_delay_secs = self.backoff.failed();
         log_connection_failure(
+            Link::Card,
             &self.log_header,
             "CONN",
             transition,

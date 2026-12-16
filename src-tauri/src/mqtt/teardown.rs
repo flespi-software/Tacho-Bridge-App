@@ -190,7 +190,9 @@ pub async fn remove_connections(client_ids: Vec<String>) {
                 );
                 removed.push(card);
             } else {
-                log::warn!(
+                // The usual case for a card of the rack or one not inserted:
+                // only reader cards have a connection here.
+                log::debug!(
                     "TASK_POOL: No active connection found for requested client_id: {}",
                     client_id
                 );

@@ -336,6 +336,7 @@ pub async fn app_connection() {
                         crate::global_app_handle::app_refusal_over();
                     }
                     crate::mqtt::log_connection_failure(
+                        crate::mqtt::Link::App,
                         &log_header,
                         "CONN",
                         transition,

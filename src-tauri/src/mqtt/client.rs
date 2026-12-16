@@ -126,9 +126,20 @@ pub(crate) fn report_app_refused(log_header: &str, kind: &str) {
     }
 }
 
+/// Which connection of the application a failure belongs to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Link {
+    /// The application connection (`app_connect`).
+    App,
+    /// A card session, of a reader or of a rack.
+    Card,
+}
+
 /// Logs a connection failure as exactly one line: WARN with a short kind for
-/// routine churn, ERROR with full details for anything unexpected.
+/// routine churn, ERROR with full details for anything unexpected. A refusal
+/// or a TLS failure adds its own line once, not on every retry.
 pub(crate) fn log_connection_failure(
+    link: Link,
     log_header: &str,
     scope: &str,
     transition: &str,
@@ -137,7 +148,7 @@ pub(crate) fn log_connection_failure(
 ) {
     let (kind, expected) = classify_connection_error(e);
     if let (true, ConnectionError::ConnectionRefused(code)) = (is_refusal(e), e) {
-        report_auth_rejection(log_header, &format!("{:?}", code));
+        report_auth_rejection(link, log_header, &format!("{:?}", code));
     }
     if let Some(failure) = tls_failure(e) {
         report_tls_failure(log_header, &failure, e);
@@ -524,20 +535,26 @@ fn app_refused_message(ident: &str, auth_enabled: bool) -> String {
 
 /// Surfaces a CONNACK that refused the credentials: an explicit log line and
 /// a UI notification naming the cause, instead of the generic offline state.
-fn report_auth_rejection(log_header: &str, code: &str) {
+/// Both once: the refused attempts repeat every few seconds, and each one
+/// already logs its own WARN line.
+fn report_auth_rejection(link: Link, log_header: &str, code: &str) {
     let enabled = get_from_cache(CacheSection::Server, "auth_enabled") == "true";
-    log::error!(
-        "{} [CONN] status=auth_rejected code={} auth_enabled={}",
-        log_header,
-        code,
-        enabled
-    );
+    let log_rejection = || {
+        log::error!(
+            "{} [CONN] status=auth_rejected code={} auth_enabled={}",
+            log_header,
+            code,
+            enabled
+        );
+    };
     // The application connection is refused with the same code when its ident
     // has no device in the channel: the server does not say which it was.
     // A state of the connection, not a toast: it lasts until a connection.
-    let ident = get_from_cache(CacheSection::Ident, "ident");
-    if !ident.is_empty() && log_header.starts_with(&ident) {
-        let _ = crate::global_app_handle::app_refused(app_refused_message(&ident, enabled));
+    if link == Link::App {
+        let ident = get_from_cache(CacheSection::Ident, "ident");
+        if crate::global_app_handle::app_refused(app_refused_message(&ident, enabled)) {
+            log_rejection();
+        }
         return;
     }
     let mut last = crate::lock(&AUTH_REJECTED_NOTIFIED);
@@ -545,6 +562,7 @@ fn report_auth_rejection(log_header: &str, code: &str) {
         return;
     }
     *last = Some(std::time::Instant::now());
+    log_rejection();
     let message = if enabled {
         "The server rejected the authentication: the credentials are not set or invalid. Check Settings → Server authentication."
     } else {

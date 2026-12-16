@@ -26,7 +26,7 @@ pub(crate) use card_session::card_io;
 pub use card_session::ensure_connection;
 pub(crate) use client::{
     build_mqtt_client, is_closed_by_server, is_refusal, log_connection_failure, poll_bounded,
-    report_app_refused,
+    report_app_refused, Link,
 };
 pub(crate) use credentials::{
     auth_state, known_credentials, resolved_credentials, set_session_credentials,
