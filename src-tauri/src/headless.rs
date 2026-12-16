@@ -13,7 +13,8 @@
 //!
 //! A headless instance and a window instance must not run at the same time:
 //! the rack COM port is exclusive and two MQTT clients with one id keep
-//! disconnecting each other.
+//! disconnecting each other. The instance lock (`instance`) enforces it: a
+//! second headless run exits, a window started next to one stays inert.
 
 use tauri::async_runtime;
 
@@ -25,6 +26,11 @@ pub fn requested() -> bool {
 /// Runs the backend until a termination request, then releases the racks and
 /// closes the server connections in the same order as Quit does.
 pub fn run() {
+    // Before the logger starts: a second instance must not touch the log.
+    if crate::instance::claim() == crate::instance::Claim::HeldElsewhere {
+        eprintln!("{}", crate::instance::HELD_ELSEWHERE_MESSAGE);
+        std::process::exit(1);
+    }
     crate::global_app_handle::set_headless();
     crate::initialize_backend(None);
     log::info!(

@@ -135,6 +135,9 @@ const { on } = useTauriListeners()
 const ACCESS_NOTIFICATION_TEXT =
   "The application cannot access the directory '~/Documents/tba' and cannot continue to operate. Perhaps such a directory has already been created by another version of the program, therefore it has local access restrictions. A possible solution may be: rename the current directory, for example, to tba1 and restart the application. It will create a new directory with the necessary access rights."
 
+// The "another instance is running" dialog is up: it never closes.
+let anotherInstanceShown = false
+
 // The update toast, closed when the backend withdraws the update.
 let dismissUpdate: (() => void) | null = null
 
@@ -335,6 +338,21 @@ const NOTIFICATION_HANDLERS: Record<string, (message: string) => void> = {
   // Backend message names the new version; install_update downloads,
   // verifies the signature, installs and restarts the app.
   update: showUpdateNotification,
+
+  // Another instance (a headless run) serves the cards: this window has no
+  // backend, so nothing in it works. Replayed on every reload; one dialog.
+  another_instance: (message) => {
+    if (anotherInstanceShown) return
+    anotherInstanceShown = true
+    $q.dialog({
+      title: 'Another instance is running',
+      message,
+      persistent: true,
+      ok: { label: 'Quit', color: 'primary', flat: true },
+    }).onOk(() => {
+      void invoke('quit_app')
+    })
+  },
 
   // The announced update is gone (the channel changed, or a check found
   // nothing newer): its toast would only offer an install that fails.

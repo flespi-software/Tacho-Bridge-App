@@ -15,9 +15,15 @@ use std::sync::Mutex;
 // ───── Local Modules ─────
 use super::types::ConfigurationFile;
 
-/// Retrieves the configuration file path.
-/// This function constructs the path to the configuration file, creating the necessary directories if they do not exist.
+/// Retrieves the configuration file path, creating the app folder if needed.
 pub(super) fn get_config_path() -> io::Result<PathBuf> {
+    let config_path = app_dir()?.join("config.yaml");
+    log::debug!("Final config file path: {:?}", config_path);
+    Ok(config_path)
+}
+
+/// The app folder (`~/Documents/tba`), created if it does not exist yet.
+pub fn app_dir() -> io::Result<PathBuf> {
     let mut config_path = PathBuf::new();
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -48,10 +54,6 @@ pub(super) fn get_config_path() -> io::Result<PathBuf> {
         log::error!("Failed to create config directory {:?}: {}", config_path, e);
         return Err(e);
     }
-
-    config_path.push("config.yaml");
-
-    log::debug!("Final config file path: {:?}", config_path);
 
     Ok(config_path)
 }

@@ -10,6 +10,7 @@ mod credentials; // MQTT credentials: settings/prompt command and the set_creden
 mod debug_log; // Extended debug log switched by the server (debug_log command).
 mod global_app_handle; // Global access to app state and emitters.
 mod headless; // Windowless run: the backend alone, without Tauri.
+mod instance; // One backend per user: the lock shared by the window and headless runs.
 mod logger; // Logging functionality.
 mod logs_upload; // Log upload to the server (fetch_logs command).
 mod mqtt; // MQTT communication.
@@ -154,6 +155,7 @@ fn install_shutdown_signals(app: tauri::AppHandle) {
 fn initialize_backend(app_handle: Option<tauri::AppHandle>) {
     // Initialize logging (fern). Must be first so everything below logs.
     logger::setup_logging();
+    instance::log_claim();
 
     // Read config.yaml (or create the default) and fill the runtime cache.
     match config::init_config() {
@@ -367,6 +369,12 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Quits the application through the regular exit path.
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    shutdown::request_exit(app, 0);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Decided before anything of Tauri is touched: a headless run needs no
@@ -375,6 +383,10 @@ pub fn run() {
         headless::run();
         return;
     }
+    // Taken before the logger starts in setup(). A second window instance
+    // finds it held too and is then stopped by the single-instance plugin;
+    // a window started while a headless run serves the cards stays inert.
+    let held_elsewhere = instance::claim() == instance::Claim::HeldElsewhere;
 
     tauri::Builder::default()
         // Must be the first registered plugin, so a second instance exits
@@ -408,14 +420,24 @@ pub fn run() {
             // from the tray with no window in sight. Tauri calls setup() exactly
             // once, which is also why none of the subsystems below need their
             // own duplicate-spawn latch any more.
-            initialize_backend(Some(app_handle.clone()));
+            //
+            // Another instance (a headless run) already serves the cards: the
+            // window only says so, with no backend and no tray, so closing it
+            // ends the process.
+            if !held_elsewhere {
+                initialize_backend(Some(app_handle.clone()));
+            }
             install_shutdown_signals(app_handle.clone());
 
             // System tray: with it active, closing the window hides the app
             // to the tray and card bridging keeps running in the background.
-            match setup_tray(app) {
-                Ok(()) => TRAY_ACTIVE.store(true, Ordering::SeqCst),
-                Err(e) => log::error!("Tray icon unavailable, window close will quit the app: {e}"),
+            if !held_elsewhere {
+                match setup_tray(app) {
+                    Ok(()) => TRAY_ACTIVE.store(true, Ordering::SeqCst),
+                    Err(e) => {
+                        log::error!("Tray icon unavailable, window close will quit the app: {e}")
+                    }
+                }
             }
 
             // The main window is created here, not by Tauri from the config
@@ -451,6 +473,18 @@ pub fn run() {
                 window.listen("frontend-loaded", move |event: tauri::Event| {
                     // ── Per-(re)load: replay current state to the fresh frontend ──
                     log::debug!("frontend-loaded: payload={:?}", event.payload());
+
+                    // No backend in this process: nothing to replay but why.
+                    if held_elsewhere {
+                        global_app_handle::emit_notification_event(
+                            "global-notification",
+                            global_app_handle::NotificationPayload {
+                                notification_type: "another_instance".to_string(),
+                                message: instance::HELD_ELSEWHERE_MESSAGE.to_string(),
+                            },
+                        );
+                        return;
+                    }
 
                     match config::emit_global_config_server(&front_app_handle) {
                         Ok(_) => log::debug!("Global config server emitted successfully."),
@@ -542,6 +576,7 @@ pub fn run() {
             com_port::blink_rack_slot,  // blink a rack slot from the slot grid
             com_port::stop_blink_rack_slot,
             shutdown::get_shutdown_state,
+            quit_app, // leave the window of a second instance
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")

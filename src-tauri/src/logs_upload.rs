@@ -252,7 +252,7 @@ fn collect_zipped_logs(days: i64, period: &str) -> Result<(String, Vec<u8>), Str
             let archived = open_optional(&archived_path)
                 .map_err(|e| format!("cannot read archived log file: {}", e))?;
             attempt += 1;
-            let stable = epoch % 2 == 0 && crate::logger::rotation_epoch() == epoch;
+            let stable = epoch.is_multiple_of(2) && crate::logger::rotation_epoch() == epoch;
             if stable || attempt >= 10 {
                 break (current, archived);
             }

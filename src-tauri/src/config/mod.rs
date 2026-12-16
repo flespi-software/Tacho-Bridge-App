@@ -46,6 +46,7 @@ pub use init::{emit_access_warning, init_config, is_initialized, replay_access_w
 pub use settings::{
     emit_global_config_server, set_debug_log_until, set_server_credentials, set_server_host,
 };
+pub use store::app_dir;
 pub use sync::{replace_synced_cards, set_sync_state, sync_state, synced_cards, SyncedCards};
 pub use types::{split_host_to_parts, CardConfig, SyncState};
 

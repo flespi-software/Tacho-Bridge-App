@@ -647,7 +647,7 @@ pub(super) fn open_rack(rack: &RackInfo) -> Option<Box<dyn serialport::SerialPor
                     e,
                     hint
                 );
-            } else if attempts % OPEN_FAILURE_REPORT_EVERY == 0 {
+            } else if attempts.is_multiple_of(OPEN_FAILURE_REPORT_EVERY) {
                 log::info!(
                     "RACK | phase=open status=still_failing port={} attempts={} err={}{}",
                     rack.port_name,
