@@ -414,3 +414,24 @@ All notable changes to this project will be documented in this file.
 🆕 Features / Improvements
 
 - Builds that GitHub leaves without a runner are now re-run automatically.
+
+### [0.8.4] - 2026-12-22
+
+🛠 Fixes
+
+- Card authentication: a USB card no longer shows a successful authentication for a session that never reached the card or did not finish cleanly. A card is no longer reset when its protocol switch gets stuck in the reader. A reader card no longer answers a repeated request with the cached reply of a different request. The session status of a reader card stays correct after the window is reloaded during an authentication.
+- Card racks: rack cards no longer run requests left over from a lost server connection, which held the slot and delayed the next authentication. A rack card is no longer left unserved when its ICCID is written in lowercase or when two card lists from the server arrive at nearly the same time. Rack cards come back online after the TLS switch is changed.
+- Card list: linking a card that is already linked to another physical card is refused with the reason. A card added or renamed during a card list synchronization is no longer dropped by the server copy and leads to the usual conflict question instead.
+- Configuration: a field of the wrong type in config.yaml no longer removes the whole card, only that field. A damaged config.yaml on a full disk no longer gets the application a new identity. A T protocol set by hand is kept. A server address change sent by the server no longer turns TLS off on configurations saved before the TLS switch existed.
+- Updates: the update notification no longer fails after checking an update channel that was not saved yet. The install shows its progress and reports a postponement as a warning.
+- Logs: TBA_LOG with one module set to debug no longer turns on debug logging for the whole application. The red "cannot continue to operate" message no longer stays on screen when only the log was written to another folder.
+
+🆕 Features / Improvements
+
+- TLS: a switch in the server settings turns TLS on for any server port, not only 8883. When the server certificate fails verification (expired, issued for another name, untrusted), the reason and advice for that kind of failure are shown in a window and written to the log. A TLS connection is never silently replaced by an unencrypted one.
+- Linux: a new build for 64-bit ARM computers such as the Raspberry Pi 3, 4 and 5.
+- A headless instance and the window application no longer run at the same time: the second one serves no cards and says why.
+- Reader cards run only server requests on the card, as rack cards do.
+- Less log noise. The extended debug log no longer contains raw card rack replies, only their digests.
+- Safer release builds that are re-run automatically when GitHub leaves them without a runner.
+- Updated the libraries the application is built with, including Tauri 2.13.1. Much of the code was reworked into smaller tested parts with no change in behaviour.
