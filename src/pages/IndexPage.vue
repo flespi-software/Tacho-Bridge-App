@@ -14,8 +14,8 @@ defineOptions({
 })
 
 // Sized in CSS rather than from the height Quasar passes in: that value trails
-// a shrinking window by a resize event, so the page overflowed for a frame and
-// a page scrollbar flickered in and out while the window was being resized.
+// a shrinking window by a resize event, so the page would overflow for a frame
+// and a page scrollbar would flicker while the window is being resized.
 function fillViewport(offset: number) {
   return { height: `calc(100vh - ${offset}px)` }
 }

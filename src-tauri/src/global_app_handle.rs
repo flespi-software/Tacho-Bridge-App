@@ -66,7 +66,7 @@ fn emit_to_frontend<P: Serialize + Clone>(event_name: &str, payload: P) {
 ///
 /// * `iccid` - The card's extended serial number read from `EF_ICC`.
 /// * `reader_name` - The name of the smart card reader through which the card is being accessed.
-/// * `card_state` - A string describing the current state of the card (e.g., "Inserted", "Removed").
+/// * `card_state` - A string describing the current state of the card (the PC/SC state flags, e.g. "State(CHANGED | PRESENT)", or "PRESENT").
 /// * `card_number` - The identification number of the tachograph card.
 #[derive(Clone, serde::Serialize)]
 pub struct TachoState {

@@ -34,7 +34,7 @@ describe('notify helpers', () => {
     })
   })
 
-  // A thrown object used to render as "[object Object]", hiding the reason.
+  // The default string form of an object, "[object Object]", hides the reason.
   it('renders a thrown object as JSON rather than [object Object]', () => {
     notifyError('Save failed', { code: 42 })
     const message = String(create.mock.calls[0]?.[0]?.message)

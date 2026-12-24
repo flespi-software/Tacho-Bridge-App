@@ -3,9 +3,11 @@ import { Notify } from 'quasar'
 /**
  * Toast helpers wrapping `Notify.create`.
  *
- * Every toast in the app is bottom-positioned and differs only in colour and
- * dwell time, so those are the only knobs here. Going through these helpers
- * keeps a failure from being reported in a style the user has not seen before.
+ * The toasts that report the outcome of an action are bottom-positioned and
+ * differ only in colour and dwell time, so those are the only knobs here.
+ * Going through these helpers keeps a failure from being reported in a style
+ * the user has not seen before. The toasts that stay on screen for a backend
+ * state are built by `useBackendNotifications`.
  */
 
 /**

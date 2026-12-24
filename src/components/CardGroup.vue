@@ -28,7 +28,7 @@
       <div class="cb-group__stats">
         <span class="cb-group__count">{{ countLine }}</span>
         <!-- The slot table of a rack: counters here, the slot grid on click.
-             Nothing to show until the server has sent a table. -->
+             Nothing to show while the rack has no table. -->
         <button
           v-if="slotsLineText"
           type="button"
@@ -149,7 +149,6 @@ import CardRow from './CardRow.vue'
 import SlotBlinkDialog from './SlotBlinkDialog.vue'
 import type { SmartCard } from './models'
 import {
-  plural,
   slotMapCells,
   slotsLine,
   summarize,
@@ -158,6 +157,19 @@ import {
   type CardView,
   type SlotCell,
 } from './cardBoard'
+import {
+  canBlinkSlot,
+  groupCountLine,
+  groupEmptyText,
+  groupIcon,
+  groupIconClass,
+  isAllGood,
+  isScanning,
+  noServerReason,
+  rowsToShow,
+  statusSegments,
+  type LinkState,
+} from './cardGroup'
 
 const props = defineProps<{
   group: CardGroup
@@ -182,13 +194,7 @@ const emit = defineEmits<{
   (e: 'row-close', key: string): void
 }>()
 
-// An opened card stays rendered even past the limit: the limit shrinks when
-// the window narrows into the list view, and cutting the card off there would
-// silently drop its half-typed name or pending remove confirmation.
-const shownRows = computed(() => {
-  const openAt = props.openRow ? props.rows.findIndex((e) => e.key === props.openRow) : -1
-  return props.rows.slice(0, Math.max(props.limit, openAt + 1))
-})
+const shownRows = computed(() => rowsToShow(props.rows, props.limit, props.openRow))
 const summary = computed(() => summarize(props.group, props.now))
 
 // The slot grid of a rack is opened per group and survives the parent
@@ -196,106 +202,43 @@ const summary = computed(() => summarize(props.group, props.now))
 // the cells are recomputed from the fresh table.
 const slotsOpen = ref(false)
 
-// A slot can be blinked on the rack to find it there: any working reader of a
-// connected rack, except one whose card is authenticating right now (the
-// indicator writes must not slip into its session).
 const blinkSlot = ref<number | null>(null)
 function canBlink(c: SlotCell): boolean {
-  return !props.group.down && c.cls !== 'faulty' && c.status !== 'active'
+  return canBlinkSlot(props.group, c)
 }
 const slotsLineText = computed(() => (props.group.rack ? slotsLine(props.group.rack) : ''))
 const slotCells = computed(() =>
   props.group.rack ? slotMapCells(props.group.rack, props.group.entries) : [],
 )
 
-const icon = computed(() =>
-  props.group.kind === 'rack'
-    ? 'mdi-server-network'
-    : props.group.kind === 'reader'
-      ? 'mdi-usb-port'
-      : 'mdi-card-bulleted-off-outline',
-)
-const iconClass = computed(() =>
-  props.group.kind === 'none'
-    ? 'cb-tone--icon'
-    : props.group.down
-      ? 'cb-tone--danger'
-      : props.group.kind === 'rack'
-        ? 'cb-tone--active'
-        : 'cb-tone--ok',
-)
-
-const segments = computed(() => {
-  const c = summary.value.counts
-  return (
-    [
-      { status: 'active', n: c.active },
-      { status: 'online', n: c.online },
-      { status: 'unlinked', n: c.unlinked },
-      { status: 'error', n: c.error },
-      { status: 'offline', n: c.offline },
-      { status: 'absent', n: c.absent },
-    ] as const
-  ).filter((s) => s.n > 0)
-})
-
-const countLine = computed(() => {
-  const { counts, total } = summary.value
-  const online = counts.online + counts.active
-  if (props.group.kind === 'none') return plural(total, 'card')
-  if (props.group.kind === 'reader') return `${online} online`
-  return `${online} / ${total} online`
-})
+const icon = computed(() => groupIcon(props.group.kind))
+const iconClass = computed(() => groupIconClass(props.group))
+const segments = computed(() => statusSegments(summary.value))
+const countLine = computed(() => groupCountLine(props.group, summary.value))
 
 // The header carries no per-status badges: the status chips on top of the
 // list filter by status. It only says so when nothing in the group needs a look.
-const allGood = computed(
-  () =>
-    summary.value.attention === 0 &&
-    summary.value.counts.unlinked === 0 &&
-    summary.value.counts.offline === 0 &&
-    !props.group.down &&
-    props.group.kind !== 'none' &&
-    summary.value.total > 0,
-)
-
-const emptyText = computed(() => {
-  if (props.group.entries.length) return 'No cards in this group match the filter'
-  if (props.group.kind === 'reader') return 'No connected smart card readers'
-  if (props.group.kind === 'rack') {
-    if (props.group.down) return 'Rack disconnected'
-    if (noServerText.value && appLink?.refused.value) {
-      return `Create a device of the 'Tacho Bridge App' type with the ident ${appLink.ident.value} on the server: the rack is scanned and the cards are synchronized right after.`
-    }
-    if (noServerText.value) return `Cards are not identified yet: ${noServerText.value}`
-    return scanning.value ? 'Scanning rack slots…' : 'No cards in the rack'
-  }
-  return 'No cards'
-})
+const allGood = computed(() => isAllGood(props.group, summary.value))
 
 const appLink = inject(APP_LINK, null)
+const link = computed<LinkState | null>(() =>
+  appLink
+    ? {
+        connected: appLink.connected.value,
+        refused: appLink.refused.value,
+        ident: appLink.ident.value,
+      }
+    : null,
+)
 
-/**
- * Why a connected rack is not being scanned: the scan is driven through the
- * app connection, so without it nothing will come. Empty once the rack has
- * been scanned (a later connection loss keeps what is known) and for any
- * other group.
- */
-const noServerText = computed(() => {
-  const rack = props.group.rack
-  if (!appLink || !rack?.connected || rack.scan_complete || appLink.connected.value) return ''
-  return appLink.refused.value
-    ? `no 'Tacho Bridge App' device with the ident ${appLink.ident.value} on the server`
-    : 'waiting for the server connection'
-})
-
+const noServerText = computed(() => noServerReason(props.group, link.value))
 const noServerTone = computed(() => (noServerText.value ? 'cb-tone--warn' : ''))
 
 /**
- * Silence fallback for the scan indicator. `scan_complete` is the real signal
- * (the backend raises it when the server arms the rack's presence watch), but
- * it only ever arrives from the server — an older server that never sends
- * `watch`, or a broker that stays unreachable, would leave the indicator (and
+ * Silence fallback for the scan indicator. `scan_complete` is the real signal:
+ * the backend raises it on the first card set of the server, or when its own
+ * first walk over the slots ends (local mode). A server that never sends a
+ * card set, or a broker that stays unreachable, would leave the indicator (and
  * suppress the "no cards" message) forever. So the indicator also ends after
  * this long without any progress: no new card reported, no state change. Long
  * enough that a slow slot walk (a few seconds per card) cannot trip it.
@@ -314,20 +257,24 @@ function clearScanTimer() {
 
 // Any progress (connect, a new card row, a scan_complete flip) restarts the
 // silence window; a finished or disconnected rack needs no timer at all.
+// So does the server link coming up or going down: the scan runs through it,
+// and a window that ran out while the link was down must not hide the scan
+// that starts when it comes up.
 //
 // The sources are an ARRAY OF GETTERS on purpose: Vue compares each source's
-// value element-wise, so the callback runs only when one of the three values
+// value element-wise, so the callback runs only when one of the values
 // actually changes. A single getter returning a tuple would produce a fresh
 // array each run (compared with Object.is → always different), and since the
 // parent replaces the whole rack list on every `rack-state` event, the timer
 // would then restart on every emit from ANY rack — keeping the fallback from
-// ever firing exactly where it is needed (an older server that never sends
-// scan_complete, with any card actively exchanging).
+// ever firing exactly where it is needed (a server that never sends a card
+// set, with any card actively exchanging).
 watch(
   [
     () => props.group.rack?.connected,
     () => props.group.rack?.scan_complete,
     () => props.group.rack?.cards.length,
+    () => appLink?.connected.value,
   ],
   ([connected, scanComplete]) => {
     clearScanTimer()
@@ -343,15 +290,6 @@ watch(
 
 onUnmounted(clearScanTimer)
 
-/**
- * The rack is still being enumerated: connected, the backend has not yet
- * reported the scan as finished, and the silence fallback has not fired.
- */
-const scanning = computed(
-  () =>
-    !!props.group.rack?.connected &&
-    !props.group.rack.scan_complete &&
-    !scanTimedOut.value &&
-    !noServerText.value,
-)
+const scanning = computed(() => isScanning(props.group, scanTimedOut.value, noServerText.value))
+const emptyText = computed(() => groupEmptyText(props.group, link.value, scanning.value))
 </script>

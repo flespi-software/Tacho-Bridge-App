@@ -130,6 +130,11 @@ pub fn set_server_credentials(
         .server
         .as_mut()
         .ok_or_else(|| "server address is not configured".to_string())?;
+    let before = (
+        server.auth_enabled,
+        server.username.clone(),
+        server.password.clone(),
+    );
     server.auth_enabled = Some(enabled);
     if save {
         if let Some(username) = username {
@@ -141,6 +146,17 @@ pub fn set_server_credentials(
     } else {
         server.username = None;
         server.password = None;
+    }
+    if before
+        == (
+            server.auth_enabled,
+            server.username.clone(),
+            server.password.clone(),
+        )
+    {
+        // nothing to write: keep the hand-edited file byte-for-byte
+        load_config_to_cache(&config);
+        return Ok(());
     }
     save_config(&config_path, &config).map_err(|e| e.to_string())?;
     load_config_to_cache(&config);
@@ -164,6 +180,11 @@ fn set_server_host_at(config_path: &Path, host: &str) -> Result<(), String> {
         .server
         .as_mut()
         .ok_or_else(|| "server address is not configured".to_string())?;
+    if server.host == host {
+        // nothing to write: keep the hand-edited file byte-for-byte
+        load_config_to_cache(&config);
+        return Ok(());
+    }
     let changed = server.host.trim() != host.trim();
     if changed && server.tls.is_none() {
         // A config with no saved TLS choice (older than the switch) gets TLS
@@ -185,8 +206,9 @@ fn set_server_host_at(config_path: &Path, host: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Emits the server-related part of the config (host, ident, theme, update
-/// channel) to the frontend as the `global-config-server` event.
+/// Emits the settings of the config (server address and ident, theme, update
+/// channel, authentication, debug log window) to the frontend as the
+/// `global-config-server` event.
 pub fn emit_global_config_server(app: &tauri::AppHandle) -> Result<(), Box<dyn Error>> {
     let host = server_host();
     let ident = app_ident();
@@ -235,8 +257,8 @@ mod tests {
 
     #[test]
     fn update_server_config_preserves_hand_edited_credentials() {
-        // The settings dialog has no credentials UI: saving it goes through
-        // update_server_config, which must carry the hand-edited values over
+        // The credentials are saved apart from the other settings: a save
+        // through update_server_config must carry the hand-edited values over
         // instead of stripping authentication from the config.
         let dir = unique_tmp_dir("credentials_preserved");
         let path = dir.join("config.yaml");
@@ -343,6 +365,102 @@ mod tests {
             tls_after("mqtt.example.com:8883", None, "mqtt.example.com:8883"),
             None
         );
+        let mut text = fs::read_to_string(&path).expect("read");
+        text.push_str("# a hand-written note\n");
+        fs::write(&path, &text).expect("write");
+        set_server_host_at(&path, "mqtt.example.com:8883").expect("set server host");
+        assert_eq!(fs::read_to_string(&path).expect("read"), text);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_server_config_refuses_a_bad_address_or_ident_before_any_write() {
+        let dir = unique_tmp_dir("settings_refused");
+        let path = dir.join("config.yaml");
+        save_config(&path, &sample_config()).expect("save");
+        let written = fs::read(&path).expect("read");
+        let save = |host: &str, ident: &str| {
+            update_server_config(&path, host, true, ident, "Auto", false, false)
+        };
+
+        assert!(save("mqtt.example.com", "TBA0000000000001").is_err());
+        assert!(save("mqtt.example.com:0", "TBA0000000000001").is_err());
+        assert!(save("mqtt.example.com:8883", "TBA123").is_err());
+        assert!(save("mqtt.example.com:8883", "").is_err());
+        assert_eq!(fs::read(&path).expect("read"), written);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_appearance_config_changes_the_theme_only() {
+        let dir = unique_tmp_dir("appearance");
+        let path = dir.join("config.yaml");
+        save_config(&path, &sample_config()).expect("save");
+
+        update_appearance_config(&path, "Dark").expect("update appearance");
+        let loaded = load_config(&path).expect("load");
+        let theme = loaded.appearance.map(|a| format!("{:?}", a.dark_theme));
+        assert_eq!(theme.as_deref(), Some("Dark"));
+        // everything else is as it was
+        assert_eq!(loaded.ident.as_deref(), Some("TBA0000000000001"));
+        assert_eq!(
+            loaded.server.map(|s| s.host).as_deref(),
+            Some("mqtt.example.com:8883")
+        );
+        assert_eq!(loaded.cards.len(), 1);
+
+        // a label that names no theme falls back to Auto
+        update_appearance_config(&path, "Sepia").expect("update appearance");
+        let loaded = load_config(&path).expect("load");
+        let theme = loaded.appearance.map(|a| format!("{:?}", a.dark_theme));
+        assert_eq!(theme.as_deref(), Some("Auto"));
+
+        assert!(update_appearance_config(&dir.join("absent.yaml"), "Dark").is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_server_host_drops_the_sync_state_of_the_previous_address() {
+        let dir = unique_tmp_dir("host_sync_dropped");
+        let path = dir.join("config.yaml");
+        let mut cfg = sample_config();
+        cfg.sync = Some(crate::config::SyncState {
+            rev: 5,
+            updated: 0,
+            hash: "aa".to_string(),
+            own_hash: None,
+            partial: false,
+        });
+        save_config(&path, &cfg).expect("save");
+
+        set_server_host_at(&path, "other.example.com:8883").expect("set server host");
+        let loaded = load_config(&path).expect("load");
+        assert!(loaded.sync.is_none());
+        assert_eq!(
+            loaded.server.map(|s| s.host).as_deref(),
+            Some("other.example.com:8883")
+        );
+        // the ident and the cards do not belong to the address
+        assert_eq!(loaded.ident.as_deref(), Some("TBA0000000000001"));
+        assert_eq!(loaded.cards.len(), 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_server_host_needs_a_server_section() {
+        let dir = unique_tmp_dir("host_no_server");
+        let path = dir.join("config.yaml");
+        let mut cfg = sample_config();
+        cfg.server = None;
+        save_config(&path, &cfg).expect("save");
+        let written = fs::read(&path).expect("read");
+
+        assert!(set_server_host_at(&path, "mqtt.example.com:8883").is_err());
+        assert_eq!(fs::read(&path).expect("read"), written);
 
         let _ = fs::remove_dir_all(&dir);
     }

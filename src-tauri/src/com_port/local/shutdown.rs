@@ -219,4 +219,22 @@ mod tests {
             .collect();
         assert_eq!(addresses, [1, 2, 3, 4, 5, 6, 20]);
     }
+
+    #[test]
+    fn remembered_addresses_follow_the_profile_classes_and_its_status_length() {
+        let profile = profile();
+        let mut slots = ShutdownSlots::default();
+        // the class is taken after the mask of the profile
+        slots.remember_status(&profile, &[NONE | 0x80, FREE | 0x80]);
+        assert_eq!(slots.addresses, BTreeSet::from([2]));
+        // a reading shorter than the status length adds what it shows
+        slots.remember_status(&profile, &[NONE, NONE, IDLE]);
+        assert_eq!(slots.addresses, BTreeSet::from([2, 3]));
+        // bytes past the status length are not slots
+        let mut region = vec![NONE; profile.status_length + 2];
+        region[profile.status_length - 1] = BUSY;
+        region[profile.status_length] = IDLE;
+        slots.remember_status(&profile, &region);
+        assert_eq!(slots.addresses, BTreeSet::from([2, 3, 12]));
+    }
 }

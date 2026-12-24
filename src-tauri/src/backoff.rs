@@ -5,7 +5,7 @@
 //! `com_port/`) retries on the same schedule: start at
 //! `RECONNECT_DELAY_INITIAL_SECS`, double on each consecutive failure, and stop
 //! growing at `RECONNECT_DELAY_MAX_SECS`. Keeping the schedule in one place
-//! means the retry behaviour of all four loops can only be changed together.
+//! means the retry behaviour of all these loops can only be changed together.
 
 /// Initial delay (in seconds) before the first reconnect attempt after a
 /// connection failure. Subsequent failures back off exponentially up to
@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn backoff_climbs_from_initial_to_cap_monotonically() {
-        // The schedule all four reconnect loops share: never decreases, never
+        // The schedule all reconnect loops share: never decreases, never
         // exceeds the cap, and actually reaches the cap from the initial delay.
         let mut d = RECONNECT_DELAY_INITIAL_SECS;
         for _ in 0..64 {
@@ -263,5 +263,39 @@ mod tests {
             d = next;
         }
         assert_eq!(d, RECONNECT_DELAY_MAX_SECS);
+    }
+
+    #[test]
+    fn a_link_is_online_between_up_and_down() {
+        let mut link = LinkState::new();
+        assert!(!link.is_online());
+        assert!(link.up("test |", "CONN"));
+        assert!(link.is_online());
+        let down = link.down();
+        assert!(down.was_online);
+        assert!(!link.is_online());
+    }
+
+    #[test]
+    fn a_link_that_never_comes_up_backs_off_on_every_attempt() {
+        let mut link = LinkState::new();
+        let mut base = RECONNECT_DELAY_INITIAL_SECS;
+        for _ in 0..4 {
+            let down = link.down();
+            assert!(!down.was_online);
+            assert_jittered(down.retry_in_secs, base);
+            base = next_reconnect_delay(base);
+        }
+    }
+
+    #[test]
+    fn a_repeated_connected_keeps_the_first_online_time() {
+        let mut backoff = Backoff::new();
+        assert_eq!(backoff.online_since, None);
+        backoff.connected();
+        let since = backoff.online_since;
+        assert!(since.is_some());
+        backoff.connected();
+        assert_eq!(backoff.online_since, since);
     }
 }

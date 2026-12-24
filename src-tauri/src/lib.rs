@@ -223,6 +223,11 @@ const CONFIG_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(5 *
 /// when it is mid-attempt, so the kick is never lost).
 static CONFIG_RETRY_KICK: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
+/// Wakes the startup config retry at once; nothing happens when it is not running.
+pub(crate) fn kick_config_retry() {
+    CONFIG_RETRY_KICK.notify_one();
+}
+
 /// Next delay of the startup config retry: doubled, capped.
 fn next_config_retry_delay(delay: std::time::Duration) -> std::time::Duration {
     (delay * 2).min(CONFIG_RETRY_MAX)
@@ -414,7 +419,7 @@ fn replay_state_to_frontend(app: &tauri::AppHandle, held_elsewhere: bool) {
     // possibly having just granted the access the startup lacked.
     config::replay_access_warning();
     if !config::is_initialized() {
-        CONFIG_RETRY_KICK.notify_one();
+        kick_config_retry();
     }
     async_runtime::spawn(updater::replay_pending_update());
 

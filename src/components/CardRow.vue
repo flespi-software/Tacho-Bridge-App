@@ -34,7 +34,7 @@
           class="cb-status"
           :class="`cb-status--${entry.status}`"
         >
-          {{ statusLabel }}
+          {{ statusLabel(entry.status) }}
         </span>
         <span v-if="entry.status !== 'active'" :class="`cb-tone--${auth.tone}`">{{
           auth.text
@@ -326,23 +326,28 @@
 import { computed, ref, watch } from 'vue'
 import type { SmartCard } from './models'
 import CardNumberInput from './CardNumberInput.vue'
-import { formatAuthDate, formatCardMeta, formatExpire } from './cardFormatters'
 import {
   authLine,
-  daysToExpiry,
   expiryLine,
   faultDetail,
-  unservedDetail,
   linkableCards,
   needsAttention,
   tileLine,
   newCardNumberError,
   newCardNumberHint,
-  EXPIRY_WARN_DAYS,
   type CardEntry,
   type CardView,
-  type Tone,
 } from './cardBoard'
+import {
+  cardFacts,
+  cardIdentity,
+  filterLinkable,
+  removeText as removeQuestion,
+  rowSub as rowSubText,
+  rowTitle as rowTitleText,
+  statusLabel,
+  tileTip as tileTipText,
+} from './cardRow'
 import { notifySuccess, TOAST_SHORT } from '@/composables/notify'
 
 const props = defineProps<{
@@ -371,38 +376,14 @@ const faulty = computed(() => props.entry.fault !== undefined)
 const unnamed = computed(
   () => !isEmpty.value && !unread.value && !unlinked.value && !props.entry.name.trim(),
 )
-const statusLabel = computed(() => {
-  switch (props.entry.status) {
-    case 'active':
-      return 'Authenticating'
-    case 'online':
-      return 'Online'
-    case 'offline':
-      return 'Offline'
-    case 'absent':
-      return 'Not inserted'
-    default:
-      return ''
-  }
-})
-
 const titleClass = computed(() => ({
   'cb-row__title--danger': unread.value,
   'cb-row__title--warn': unlinked.value,
   'cb-row__title--muted': isEmpty.value || unnamed.value,
 }))
 
-const rowTitle = computed(() => {
-  if (unread.value) return 'Unreadable card'
-  if (unlinked.value) return 'Unknown card'
-  return props.entry.name.trim() || 'No name'
-})
-const rowSub = computed(() => {
-  if (isEmpty.value) return 'no card inserted'
-  if (props.entry.number) return `SN: ${props.entry.number}`
-  if (props.entry.iccid) return `ICCID: ${props.entry.iccid}`
-  return 'ICCID: not read'
-})
+const rowTitle = computed(() => rowTitleText(props.entry))
+const rowSub = computed(() => rowSubText(props.entry))
 
 const tiled = computed(() => props.view !== 'list')
 
@@ -410,60 +391,8 @@ const auth = computed(() => authLine(props.entry, props.now))
 const expiry = computed(() => expiryLine(props.entry, props.now))
 const note = computed(() => tileLine(props.entry, props.now))
 const attention = computed(() => needsAttention(props.entry, props.now))
-const tileTip = computed(() =>
-  [rowTitle.value, rowSub.value, props.entry.place, auth.value.text, expiry.value.text]
-    .filter(Boolean)
-    .join(' · '),
-)
-
-const facts = computed(() => {
-  const card = props.entry.card
-  const days = daysToExpiry(props.entry, props.now)
-  const last = card?.last_auth
-  const out: { k: string; v: string; tone?: Tone }[] = [
-    { k: 'Card number', v: props.entry.number },
-    {
-      k: 'ICCID',
-      v: props.entry.iccid || 'not linked yet',
-      ...(props.entry.iccid ? {} : { tone: 'warn' as const }),
-    },
-    { k: 'Company', v: card?.company_name || '— (read on first auth)' },
-    { k: 'Address', v: card?.company_address || '—' },
-    { k: 'Card', v: (card && formatCardMeta(card)) || '—' },
-    {
-      k: 'Expires',
-      v: expiry.value.text ? formatExpire(card?.expire) + expirySuffix(days) : '—',
-      ...(days !== null && days <= EXPIRY_WARN_DAYS ? { tone: 'danger' as const } : {}),
-    },
-    {
-      k: 'Last auth',
-      v: last ? `${formatAuthDate(last[0])} · ${last[1] ? 'success' : 'fail'}` : 'never',
-      ...(last && !last[1] ? { tone: 'danger' as const } : {}),
-    },
-    { k: 'Location', v: props.entry.place },
-  ]
-  if (props.entry.readerModel) {
-    out.push({ k: 'Reader model', v: props.entry.readerModel })
-    out.push({ k: 'Reader device', v: props.entry.readerName || props.entry.readerModel })
-  }
-  if (props.entry.fault !== undefined) {
-    out.push({ k: 'Problem', v: faultDetail(props.entry.fault), tone: 'danger' })
-  }
-  if (props.entry.unserved !== undefined) {
-    out.push({
-      k: 'Server',
-      v: unservedDetail(props.entry.unserved),
-      ...(props.entry.unserved === 'unconfirmed' ? {} : { tone: 'danger' as const }),
-    })
-  }
-  return out
-})
-
-function expirySuffix(days: number | null): string {
-  if (days === null) return ''
-  if (days < 0) return ' · expired'
-  return days <= EXPIRY_WARN_DAYS ? ` · in ${days} d` : ''
-}
+const tileTip = computed(() => tileTipText(props.entry, props.now))
+const facts = computed(() => cardFacts(props.entry, props.now))
 
 // Panel state, reset every time the row opens (see the watch below).
 const draft = ref('')
@@ -477,22 +406,12 @@ const busy = ref(false)
 const action = ref<'rename' | 'remove' | 'link' | 'add' | null>(null)
 
 const linkable = computed(() => linkableCards(props.cards))
-const linkShown = computed(() => {
-  const q = (linkQuery.value ?? '').trim().toLowerCase()
-  if (!q) return linkable.value
-  return linkable.value.filter((c) =>
-    `${c.card.name ?? ''} ${c.number} ${c.card.company_name ?? ''}`.toLowerCase().includes(q),
-  )
-})
+const linkShown = computed(() => filterLinkable(linkable.value, linkQuery.value))
 const canLink = computed(() => linkable.value.some((c) => c.number === linkPick.value))
 const newNumberError = computed(() => newCardNumberError(newNumber.value.trim(), props.cards))
 
-// Which card the row shows. Row keys are locations, so the same row can carry
-// another card after a swap in its reader or slot: a configured card is known
-// by its number, an unknown one by its ICCID (an empty slot yields 'i:').
-const identity = computed(() =>
-  props.entry.number ? `n:${props.entry.number}` : `i:${props.entry.iccid}`,
-)
+// Which card the row shows: the same row can carry another card after a swap.
+const identity = computed(() => cardIdentity(props.entry))
 
 // Seeded on open and again when the card under an open panel changes, so a
 // draft name, a pending remove confirmation or a link pick made for the old
@@ -552,11 +471,7 @@ async function doRemove(): Promise<void> {
   notifySuccess(`Card ${number} removed from the configuration`, TOAST_SHORT)
 }
 
-const removeText = computed(() =>
-  props.entry.status === 'absent'
-    ? `Remove ${props.entry.number} from the configuration?`
-    : `Remove ${props.entry.number} from the configuration? Its session will be closed.`,
-)
+const removeText = computed(() => removeQuestion(props.entry))
 
 async function doLink(): Promise<void> {
   const pick = linkable.value.find((c) => c.number === linkPick.value)

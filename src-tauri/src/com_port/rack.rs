@@ -120,9 +120,9 @@ pub(super) fn app_link_is(generation: u64) -> bool {
 /// the server. Only such a set makes the live card sessions re-publish their
 /// rack link reports: the report is what re-binds a slot on a server instance
 /// that has just (re)built its card map, and it costs one serial exchange per
-/// card. Doing it for EVERY card set is what buried a 100-card rack under
-/// hundreds of indicator repaints a minute, starving the discovery and the tracker
-/// exchanges queued behind them on the same port.
+/// card. Done for every card set it would bury a large rack under indicator
+/// repaints, starving the discovery and the tracker exchanges queued behind
+/// them on the same port.
 /// The value is the sequence number of the mark: a set clears only the mark it saw.
 static RACK_REBIND: std::sync::Mutex<Option<HashMap<String, u64>>> = std::sync::Mutex::new(None);
 static REBIND_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -363,29 +363,30 @@ pub fn handle_app_publish(client: &AsyncClient, topic: &str, payload: &[u8]) -> 
             );
         }
     } else if tail == "release" {
-        if let Ok(json) = serde_json::from_slice::<serde_json::Value>(payload) {
-            if let Some(slot) = json
-                .get("slot")
-                .and_then(|v| v.as_u64())
-                .filter(|s| (1..=u64::from(super::SLOT_MAX)).contains(s))
-            {
-                if let Some(request_id) = json.get("request_id").and_then(|v| v.as_u64()) {
-                    // Queued behind the rack's requests: a release that answers
-                    // a request still waiting in the queue must run after it,
-                    // or it finds no lease yet and the lease that request then
-                    // takes is never released.
-                    let port = rack.port.clone();
-                    let release = async move {
-                        super::access::release(&port, slot as u16, true, Some(request_id));
-                    };
-                    if rack.requests.send(Box::pin(release)).is_err() {
-                        log::warn!(
-                            "RACK {} | [MQTT] status=ignored reason=request_queue_closed",
-                            rack_id
-                        );
-                    }
+        match parse_release(payload) {
+            Ok((slot, request_id)) => {
+                // Queued behind the rack's requests: a release that answers
+                // a request still waiting in the queue must run after it,
+                // or it finds no lease yet and the lease that request then
+                // takes is never released.
+                let port = rack.port.clone();
+                let release = async move {
+                    super::access::release(&port, slot, true, Some(request_id));
+                };
+                if rack.requests.send(Box::pin(release)).is_err() {
+                    log::warn!(
+                        "RACK {} | [MQTT] status=ignored reason=request_queue_closed",
+                        rack_id
+                    );
                 }
             }
+            // The lease it was meant to end stays until its own expiry.
+            Err(reason) => log::warn!(
+                "RACK {} | [MQTT] status=ignored reason={} topic={}",
+                rack_id,
+                reason,
+                topic
+            ),
         }
     } else if tail == "watch" {
         // arm/re-arm this rack's card presence watch with the server-supplied
@@ -598,6 +599,21 @@ enum SerialControl {
     Continue(u64),
     /// Release the port retained by the operation with this id; nothing is written or answered.
     Release(u64),
+}
+
+/// The slot and the request id of a `release` instruction, or why it is refused.
+fn parse_release(payload: &[u8]) -> Result<(u16, u64), &'static str> {
+    let json: serde_json::Value = serde_json::from_slice(payload).map_err(|_| "bad_json")?;
+    let slot = json
+        .get("slot")
+        .and_then(|v| v.as_u64())
+        .filter(|slot| (1..=u64::from(super::SLOT_MAX)).contains(slot))
+        .ok_or("bad_slot")?;
+    let request_id = json
+        .get("request_id")
+        .and_then(|v| v.as_u64())
+        .ok_or("no_request_id")?;
+    Ok((slot as u16, request_id))
 }
 
 /// Validates the control fields of a request: at most one of them, each a positive number,
@@ -851,6 +867,35 @@ mod tests {
 
     fn json(text: &str) -> serde_json::Value {
         serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn release_names_a_slot_of_the_chain_and_its_request() {
+        assert_eq!(parse_release(br#"{"slot":7,"request_id":42}"#), Ok((7, 42)));
+        assert_eq!(
+            parse_release(br#"{"slot":240,"request_id":0}"#),
+            Ok((240, 0))
+        );
+    }
+
+    #[test]
+    fn malformed_release_is_refused_with_its_reason() {
+        assert_eq!(parse_release(b"slot 7"), Err("bad_json"));
+        let bad_slots: [&[u8]; 5] = [
+            br#"{"request_id":42}"#,
+            br#"{"slot":0,"request_id":42}"#,
+            br#"{"slot":241,"request_id":42}"#,
+            br#"{"slot":"7","request_id":42}"#,
+            br#"{"slot":-1,"request_id":42}"#,
+        ];
+        for payload in bad_slots {
+            assert_eq!(parse_release(payload), Err("bad_slot"));
+        }
+        assert_eq!(parse_release(br#"{"slot":7}"#), Err("no_request_id"));
+        assert_eq!(
+            parse_release(br#"{"slot":7,"request_id":"42"}"#),
+            Err("no_request_id")
+        );
     }
 
     #[test]

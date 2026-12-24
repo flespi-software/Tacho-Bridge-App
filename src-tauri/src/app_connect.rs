@@ -417,6 +417,7 @@ fn on_event_loop_panic(log_header: &str, session_id: u64) {
     // the restart below must be scheduled regardless.
     let _ = std::panic::catch_unwind(|| app_emit_event(false));
     let _ = std::panic::catch_unwind(crate::com_port::on_app_offline);
+    let _ = std::panic::catch_unwind(crate::cards_sync::on_app_offline);
     schedule_app_restart(session_id);
 }
 

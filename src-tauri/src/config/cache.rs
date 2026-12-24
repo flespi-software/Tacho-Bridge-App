@@ -198,3 +198,19 @@ pub fn saved_credentials() -> Option<(String, String)> {
     let username = server.username.clone().filter(|u| !u.is_empty())?;
     Some((username, server.password.clone().unwrap_or_default()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tls_follows_the_saved_switch_and_the_port_rule_without_one() {
+        // no saved choice: TLS on the standard MQTT-over-TLS port only
+        assert!(tls_in_effect(None, MQTT_TLS_PORT));
+        assert!(!tls_in_effect(None, 1883));
+        assert!(!tls_in_effect(None, 8884));
+        // a saved choice holds on any port
+        assert!(tls_in_effect(Some(true), 1883));
+        assert!(!tls_in_effect(Some(false), MQTT_TLS_PORT));
+    }
+}

@@ -60,9 +60,8 @@ pub(crate) use state::any_card_authenticating;
 
 use crate::backoff::RECONNECT_DELAY_INITIAL_SECS;
 
-/// Guards against starting more than one rack monitor. `initialize_backend` in
-/// `lib.rs` runs once, so this is a backstop rather than the load-bearing guard
-/// it was when initialization hung off the repeatable `frontend-loaded` event.
+/// Set while a rack monitor runs: a second start (a supervisor restart,
+/// `resume()`) returns at once instead of running two monitors.
 static MONITOR_RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// Set when the app is closing: stops the presence monitor from re-opening the
@@ -481,7 +480,7 @@ const PORT_RELEASE_POLL: std::time::Duration = std::time::Duration::from_millis(
 /// sessions and an exchange in flight still hold `Arc` clones of the port for
 /// a short while. Reopening in that window fails with "Device or resource
 /// busy" — the app competing with itself for the port it just gave up — which
-/// tore down a working rack session and left the rack dark until a later
+/// tears down a working rack session and leaves the rack dark until a later
 /// retry tick.
 ///
 /// Waits for the last clone to drop (the `Arc` strong count falling to one, our
@@ -621,8 +620,8 @@ fn announce_rack_disconnected(rack: &RackInfo) {
 }
 
 /// Background monitor: continuously watches the bus for racks appearing and
-/// disappearing, reacting on each transition — every rack independently. Once
-/// started it loops forever; a second concurrent call returns immediately (see
+/// disappearing, reacting on each transition — every rack independently. It
+/// runs until the shutdown; a second concurrent call returns immediately (see
 /// `MONITOR_RUNNING`).
 pub async fn rack_connection() {
     loop {
@@ -998,6 +997,42 @@ mod tests {
         assert_eq!(dead_reopen_pause(3), POLL_INTERVAL * 8);
         assert_eq!(dead_reopen_pause(10), DEAD_REOPEN_BACKOFF_MAX);
         assert_eq!(dead_reopen_pause(u32::MAX), DEAD_REOPEN_BACKOFF_MAX);
+    }
+
+    #[test]
+    fn a_dead_handle_is_reopened_again_once_its_backoff_has_passed() {
+        let now = std::time::Instant::now();
+        // A host up for less than the reset window cannot express these instants.
+        let (Some(paused), Some(long_ago)) = (
+            now.checked_sub(dead_reopen_pause(3)),
+            now.checked_sub(DEAD_REOPEN_BACKOFF_RESET),
+        ) else {
+            return;
+        };
+        let mut reopens = HashMap::new();
+        // the pause after the third reopen has passed: reopened and counted
+        reopens.insert(
+            "R1".to_string(),
+            DeadReopens {
+                count: 3,
+                last: paused,
+            },
+        );
+        assert!(dead_reopen_due(&mut reopens, "R1", "/dev/ttyUSB0"));
+        assert_eq!(reopens["R1"].count, 4);
+        // the fourth reopen starts a pause of its own
+        assert!(!dead_reopen_due(&mut reopens, "R1", "/dev/ttyUSB0"));
+        assert_eq!(reopens["R1"].count, 4);
+        // a handle that stayed alive for the reset window starts the backoff over
+        reopens.insert(
+            "R2".to_string(),
+            DeadReopens {
+                count: 5,
+                last: long_ago,
+            },
+        );
+        assert!(dead_reopen_due(&mut reopens, "R2", "/dev/ttyUSB1"));
+        assert_eq!(reopens["R2"].count, 1);
     }
 
     #[tokio::test]

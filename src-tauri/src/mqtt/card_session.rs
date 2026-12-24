@@ -138,6 +138,7 @@ pub async fn ensure_connection(
             reader_name.to_string_lossy(),
             client_id
         );
+        drop(task_pool);
         managed_card.release();
         return;
     }
@@ -156,6 +157,7 @@ pub async fn ensure_connection(
                 client_id,
                 e
             );
+            drop(task_pool);
             managed_card.release();
             return;
         }
@@ -163,6 +165,7 @@ pub async fn ensure_connection(
 
     if !take_over_pool_entry(&mut task_pool, reader_name, &client_id) {
         // Only a probe: dropping it would reset the card under the live session.
+        drop(task_pool);
         managed_card.release();
         return;
     }
@@ -615,6 +618,16 @@ impl CardSession {
             );
             return;
         }
+        // A retired session is closing, and its card may already belong to a
+        // successor session: nothing more runs on it, a reset least of all.
+        if self.retired() {
+            log::warn!(
+                "{} [MQTT] status=ignored reason=session_retired topic={}",
+                self.log_header,
+                topic
+            );
+            return;
+        }
         // A request is a VU-driven exchange: mark card activity so the
         // auto-updater never restarts the app mid-authentication.
         touch_card_activity();
@@ -706,7 +719,7 @@ impl CardSession {
         // with an error, and pinning that against the id would answer the
         // server's corrected retry from cache without touching the card; a
         // failed exchange must be retried on the card when the server
-        // re-sends. Same rule the rack path applies via SerialExchange::is_ok().
+        // re-sends.
         if let Some(id) = request_id {
             if !reply.payload.is_empty() && !reply.failed {
                 self.replies

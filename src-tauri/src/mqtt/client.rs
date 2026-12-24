@@ -13,9 +13,9 @@ use super::credentials::resolved_credentials;
 
 /// Maps a connection error to a short stable `kind` for one-line logs, plus a
 /// flag saying whether it is routine network churn. Expected errors are logged
-/// as a single WARN line without the full Debug dump (which used to repeat the
-/// same "Connection reset by peer" six times per blip across three lines);
-/// unexpected ones keep the details at ERROR. Shared by all three MQTT loops
+/// as a single WARN line without the full Debug dump (it repeats the same
+/// "Connection reset by peer" several times per blip); unexpected ones keep
+/// the details at ERROR. Shared by all three MQTT loops
 /// (app, per-card, rack).
 pub(crate) fn classify_connection_error(e: &ConnectionError) -> (String, bool) {
     use std::io::ErrorKind as K;
@@ -704,5 +704,219 @@ mod tests {
     #[test]
     fn the_tls_transport_is_built_without_a_fallback() {
         assert!(matches!(tls_transport(), rumqttc::Transport::Tls(_)));
+    }
+
+    fn io_error(kind: std::io::ErrorKind) -> ConnectionError {
+        ConnectionError::Io(std::io::Error::from(kind))
+    }
+
+    /// The same socket failure as rumqttc reports it from inside its MQTT state.
+    fn state_io_error(kind: std::io::ErrorKind) -> ConnectionError {
+        ConnectionError::MqttState(StateError::Io(std::io::Error::from(kind)))
+    }
+
+    /// The same socket failure met while reading a packet.
+    fn read_io_error(kind: std::io::ErrorKind) -> ConnectionError {
+        ConnectionError::MqttState(StateError::Deserialization(
+            rumqttc::v5::mqttbytes::Error::Io(std::io::Error::from(kind)),
+        ))
+    }
+
+    #[test]
+    fn routine_socket_failures_are_expected_and_named_by_their_kind() {
+        use std::io::ErrorKind as K;
+        assert_eq!(
+            classify_connection_error(&io_error(K::ConnectionReset)),
+            ("io_ConnectionReset".to_string(), true)
+        );
+        for kind in [
+            K::ConnectionAborted,
+            K::ConnectionReset,
+            K::ConnectionRefused,
+            K::TimedOut,
+            K::BrokenPipe,
+            K::NotConnected,
+            K::UnexpectedEof,
+        ] {
+            let (name, expected) = classify_connection_error(&io_error(kind));
+            assert_eq!(name, format!("io_{kind:?}"));
+            assert!(expected, "{kind:?}");
+        }
+        // wherever rumqttc met it
+        assert_eq!(
+            classify_connection_error(&state_io_error(K::BrokenPipe)),
+            ("io_BrokenPipe".to_string(), true)
+        );
+        assert_eq!(
+            classify_connection_error(&read_io_error(K::UnexpectedEof)),
+            ("io_UnexpectedEof".to_string(), true)
+        );
+    }
+
+    #[test]
+    fn an_unusual_socket_failure_is_not_expected() {
+        assert_eq!(
+            classify_connection_error(&io_error(std::io::ErrorKind::PermissionDenied)),
+            ("io_PermissionDenied".to_string(), false)
+        );
+    }
+
+    #[test]
+    fn a_failed_name_lookup_is_a_routine_dns_failure() {
+        let dns = ("dns_lookup_failed".to_string(), true);
+        let lookup = ConnectionError::Io(std::io::Error::other(
+            "failed to lookup address information: Name or service not known",
+        ));
+        assert_eq!(classify_connection_error(&lookup), dns);
+        // the message decides, not the kind
+        let resolver = ConnectionError::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "dns error: no record found",
+        ));
+        assert_eq!(classify_connection_error(&resolver), dns);
+        let in_state = ConnectionError::MqttState(StateError::Io(std::io::Error::other(
+            "failed to lookup address information",
+        )));
+        assert_eq!(classify_connection_error(&in_state), dns);
+    }
+
+    #[test]
+    fn mqtt_state_failures_are_expected_under_their_own_kind() {
+        assert_eq!(
+            classify_connection_error(&ConnectionError::MqttState(StateError::AwaitPingResp)),
+            ("await_ping_resp".to_string(), true)
+        );
+        assert_eq!(
+            classify_connection_error(&ConnectionError::MqttState(StateError::ConnectionAborted)),
+            ("connection_aborted".to_string(), true)
+        );
+    }
+
+    #[test]
+    fn a_refusing_connack_is_classified_by_its_code() {
+        use rumqttc::v5::mqttbytes::v5::ConnectReturnCode;
+        assert_eq!(
+            classify_connection_error(&ConnectionError::ConnectionRefused(
+                ConnectReturnCode::NotAuthorized
+            )),
+            ("conn_refused_NotAuthorized".to_string(), true)
+        );
+        assert_eq!(
+            classify_connection_error(&ConnectionError::ConnectionRefused(
+                ConnectReturnCode::Banned
+            )),
+            ("conn_refused_Banned".to_string(), true)
+        );
+    }
+
+    #[test]
+    fn only_a_connack_about_the_sign_in_is_a_refusal() {
+        use rumqttc::v5::mqttbytes::v5::ConnectReturnCode;
+        use std::io::ErrorKind as K;
+        assert!(is_refusal(&ConnectionError::ConnectionRefused(
+            ConnectReturnCode::NotAuthorized
+        )));
+        assert!(is_refusal(&ConnectionError::ConnectionRefused(
+            ConnectReturnCode::BadUserNamePassword
+        )));
+        // another refusing code, and failures of the link itself
+        assert!(!is_refusal(&ConnectionError::ConnectionRefused(
+            ConnectReturnCode::Banned
+        )));
+        assert!(!is_refusal(&io_error(K::ConnectionRefused)));
+        assert!(!is_refusal(&ConnectionError::MqttState(
+            StateError::ConnectionAborted
+        )));
+    }
+
+    #[test]
+    fn a_connection_dropped_by_the_peer_reads_as_closed_by_server() {
+        use std::io::ErrorKind as K;
+        for kind in [
+            K::ConnectionAborted,
+            K::ConnectionReset,
+            K::UnexpectedEof,
+            K::BrokenPipe,
+        ] {
+            assert!(is_closed_by_server(&io_error(kind)), "{kind:?}");
+            assert!(is_closed_by_server(&state_io_error(kind)), "{kind:?}");
+            assert!(is_closed_by_server(&read_io_error(kind)), "{kind:?}");
+        }
+        assert!(is_closed_by_server(&ConnectionError::MqttState(
+            StateError::ConnectionAborted
+        )));
+    }
+
+    #[test]
+    fn an_unreachable_server_is_not_closed_by_server() {
+        use rumqttc::v5::mqttbytes::v5::ConnectReturnCode;
+        use std::io::ErrorKind as K;
+        for kind in [K::ConnectionRefused, K::TimedOut, K::NotConnected] {
+            assert!(!is_closed_by_server(&io_error(kind)), "{kind:?}");
+            assert!(!is_closed_by_server(&state_io_error(kind)), "{kind:?}");
+            assert!(!is_closed_by_server(&read_io_error(kind)), "{kind:?}");
+        }
+        assert!(!is_closed_by_server(&ConnectionError::MqttState(
+            StateError::AwaitPingResp
+        )));
+        // an answer from the server, even a refusing one, is not a closed connection
+        assert!(!is_closed_by_server(&ConnectionError::ConnectionRefused(
+            ConnectReturnCode::NotAuthorized
+        )));
+    }
+
+    #[test]
+    fn a_refused_application_is_told_its_ident_and_what_to_check() {
+        let with_auth = app_refused_message("TBA0000000000001", true);
+        assert!(
+            with_auth
+                .starts_with("The server does not know this application (ident TBA0000000000001)."),
+            "{with_auth}"
+        );
+        assert!(with_auth.contains("check the username and password in Settings"));
+        assert!(!with_auth.contains("enable it in Settings"));
+        // one line for the cause, one per thing to check
+        assert_eq!(with_auth.lines().count(), 4);
+
+        let anonymous = app_refused_message("TBA0000000000001", false);
+        assert!(anonymous.contains("Channel requires authentication: enable it in Settings."));
+        assert!(!anonymous.contains("username"));
+        assert_eq!(anonymous.lines().count(), 4);
+    }
+
+    #[test]
+    fn certificate_names_of_an_unknown_form_are_listed_as_they_are() {
+        let names = vec![
+            "DnsName(\"a.example\")".to_string(),
+            "IpAddress(192.0.2.1)".to_string(),
+            "something else".to_string(),
+        ];
+        assert_eq!(
+            presented_names(&names),
+            "a.example, 192.0.2.1, something else"
+        );
+    }
+
+    #[test]
+    fn every_certificate_failure_has_its_own_kind() {
+        let kind = |error: CertificateError| {
+            tls_failure_with(&certificate_error(error), false)
+                .expect("a TLS failure")
+                .kind
+        };
+        assert_eq!(kind(CertificateError::Expired), "tls_certificate_expired");
+        assert_eq!(
+            kind(CertificateError::NotValidYet),
+            "tls_certificate_not_yet_valid"
+        );
+        assert_eq!(
+            kind(CertificateError::NotValidForName),
+            "tls_certificate_name_mismatch"
+        );
+        assert_eq!(kind(CertificateError::Revoked), "tls_certificate_revoked");
+        assert_eq!(
+            kind(CertificateError::BadSignature),
+            "tls_certificate_invalid"
+        );
     }
 }

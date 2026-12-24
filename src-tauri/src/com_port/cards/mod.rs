@@ -22,6 +22,8 @@
 //!   `spawn_rack_card_checked`;
 //! - `RACK_CARD_TASKS` and `RACK_CARDS_UI` are never nested, each is dropped
 //!   before the other is taken;
+//! - the local engines registry (`local::is_active`) is read under
+//!   `RACK_CARD_TASKS` when a link report is built, never the other way round;
 //! - `RACK_CARD_EPOCH` is a leaf (see its docs).
 
 mod card_set;

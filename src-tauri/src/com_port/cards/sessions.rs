@@ -370,11 +370,16 @@ pub fn abort_rack_card_session(card_number: &str) {
     // every rack row carrying this number — including rows whose session was
     // never spawned (skipped as served_by_reader) — and by the card's ICCID
     // from the config, covering a row that is not number-resolved yet.
+    // Any letter case, as the row was resolved (`find_card_number_by_iccid`).
     let iccid = crate::config::get_card_config_from_cache(card_number).map(|card| card.iccid);
     mutate_rack_rows(|rack_id, list| {
         let before = list.len();
         list.retain(|c| {
-            c.card_number.as_deref() != Some(card_number) && (iccid.is_none() || c.iccid != iccid)
+            let same_iccid = match (iccid.as_deref(), c.iccid.as_deref()) {
+                (Some(configured), Some(row)) => row.eq_ignore_ascii_case(configured),
+                _ => false,
+            };
+            c.card_number.as_deref() != Some(card_number) && !same_iccid
         });
         if list.len() == before {
             return false;
@@ -493,8 +498,7 @@ pub(super) async fn spawn_rack_card_checked(
 ) {
     // INVARIANT: the TASK_POOL guard is held across both the served-by-reader
     // check and the RACK_CARD_TASKS insert inside `spawn_rack_card`. Releasing
-    // it in between (the guard used to be a temporary dropped at the end of
-    // this `if`) opens the window the reader path exploits: `ensure_connection`
+    // it in between opens the window the reader path exploits: `ensure_connection`
     // holds the same guard while it aborts rack sessions and registers its own
     // entry, so a rack spawn that checked before that abort and inserted after
     // it would leave two live MQTT connections under one client_id — the broker

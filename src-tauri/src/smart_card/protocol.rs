@@ -354,4 +354,42 @@ mod tests {
         assert_eq!(parsed.protocol(), Protocols::T1);
         assert!(parsed.is_resolved(), "a complete ATR is safe to store");
     }
+
+    #[test]
+    fn a_stored_protocol_wins_over_the_atr() {
+        let card = "ABCDEF0123456789";
+        assert_eq!(stored_protocol(card, "T1", Protocols::T0), Protocols::T1);
+        assert_eq!(stored_protocol(card, " t0 ", Protocols::T1), Protocols::T0);
+        assert_eq!(stored_protocol(card, "T1", Protocols::T1), Protocols::T1);
+    }
+
+    #[test]
+    fn an_invalid_stored_protocol_falls_back_to_the_atr() {
+        let card = "ABCDEF0123456789";
+        assert_eq!(stored_protocol(card, "T2", Protocols::T1), Protocols::T1);
+        assert_eq!(stored_protocol(card, "", Protocols::T0), Protocols::T0);
+    }
+
+    #[test]
+    fn atr_with_td2_of_t15_keeps_the_protocol_of_td1() {
+        // TD1=0x81: T=1 and TD2 present; TD2=0x1F: T=15, no second protocol
+        assert_eq!(
+            parse_atr_and_get_protocol("3B81811F"),
+            AtrProtocol::Resolved(Protocols::T1)
+        );
+        // the same with TD1 naming T=0
+        assert_eq!(
+            parse_atr_and_get_protocol("3B81801F"),
+            AtrProtocol::Resolved(Protocols::T0)
+        );
+    }
+
+    #[test]
+    fn atr_interface_bytes_before_td1_and_td2_are_skipped() {
+        // Y1=1001: TA1, then TD1=0xB0 with Y2=1011: TA2, TB2, then TD2=0x01
+        assert_eq!(
+            parse_atr_and_get_protocol("3B9196B0AABB01"),
+            AtrProtocol::Resolved(Protocols::T1)
+        );
+    }
 }

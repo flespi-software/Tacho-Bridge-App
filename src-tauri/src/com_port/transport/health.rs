@@ -215,4 +215,54 @@ mod tests {
         untrack_port(key);
         assert!(!late_reply_possible(&*port));
     }
+
+    #[test]
+    fn unsolicited_bytes_are_kept_per_port_in_order_up_to_the_cap() {
+        // Odd keys are never the address of a real port, so no other test shares them.
+        const A: usize = 0x7E57_0001;
+        const B: usize = 0x7E57_0003;
+        assert!(take_unsolicited(A).is_empty());
+        record_unsolicited(A, &[0x01]);
+        record_unsolicited(B, &[0x02]);
+        record_unsolicited(A, &[0x03, 0x04]);
+        // one entry per burst, oldest first, the other port left alone
+        assert_eq!(take_unsolicited(A), vec![vec![0x01u8], vec![0x03, 0x04]]);
+        assert!(take_unsolicited(A).is_empty());
+        assert_eq!(take_unsolicited(B), vec![vec![0x02u8]]);
+        // a closed port takes its bursts with it
+        record_unsolicited(A, &[0x05]);
+        record_unsolicited(B, &[0x06]);
+        untrack_port(A);
+        assert!(take_unsolicited(A).is_empty());
+        assert_eq!(take_unsolicited(B), vec![vec![0x06u8]]);
+        // the list is bounded: the oldest bursts make room for the newest
+        let total = UNSOLICITED_MAX + 6;
+        for n in 0..total {
+            record_unsolicited(A, &[n as u8]);
+        }
+        let kept = take_unsolicited(A);
+        assert!(!kept.is_empty() && kept.len() <= UNSOLICITED_MAX);
+        let newest: Vec<Vec<u8>> = (total - kept.len()..total).map(|n| vec![n as u8]).collect();
+        assert_eq!(kept, newest);
+    }
+
+    #[test]
+    fn a_released_port_stops_its_operations_while_it_is_still_held() {
+        let boxed: Box<dyn SerialPort> = Box::new(ScriptedPort::new(&[]));
+        let key = port_key(&*boxed);
+        let port: SharedPort = Arc::new(AsyncMutex::new(boxed));
+        {
+            let guard = port.try_lock().unwrap();
+            assert!(!must_stop(&**guard));
+            release_port(key, &port);
+            assert!(must_stop(&**guard));
+        }
+        // the mark of a closed port does not stop a later port at the same address
+        let later: Box<dyn SerialPort> = Box::new(ScriptedPort::new(&[]));
+        let closed: SharedPort = Arc::new(AsyncMutex::new(Box::new(ScriptedPort::new(&[]))));
+        release_port(port_key(&*later), &closed);
+        assert!(must_stop(&*later));
+        drop(closed);
+        assert!(!must_stop(&*later));
+    }
 }

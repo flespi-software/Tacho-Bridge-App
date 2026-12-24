@@ -16,6 +16,7 @@ describe('shutdown progress', () => {
       null,
       {},
       { ...state, phase: 'done' },
+      { ...state, phase: ['connections'] },
       { ...state, elapsed_ms: NaN },
       { ...state, estimated_ms: 0 },
       { ...state, slots: -1 },

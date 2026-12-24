@@ -390,7 +390,7 @@ fn sort_racks(racks: &mut [RackInfo]) {
 /// if a lexicographically smaller alias for the same device shows up later.
 /// macOS can expose one rack as both `/dev/cu.usbserial-<serial>` and
 /// `/dev/cu.usbserial-<N>`, and `<N>` sorts before `<serial>`; without
-/// stickiness the newcomer displaced the live descriptor, which tore down a
+/// stickiness the newcomer would displace the live descriptor and tear down a
 /// working rack (its link and every card session) just to reopen the same
 /// physical device under another name. Falls back to the deterministic sort
 /// order when nothing is open yet.
@@ -921,5 +921,154 @@ mod tests {
         dedupe_by_rack_id(&mut racks);
         assert_eq!(racks.len(), 1);
         assert_eq!(racks[0].port_name, "/dev/cu.usbserial-3");
+    }
+
+    /// A USB serial port as the OS enumerates it.
+    fn usb_port(
+        port: &str,
+        vid: u16,
+        pid: u16,
+        serial: Option<&str>,
+        manufacturer: Option<&str>,
+        product: Option<&str>,
+    ) -> serialport::SerialPortInfo {
+        serialport::SerialPortInfo {
+            port_name: port.into(),
+            port_type: SerialPortType::UsbPort(serialport::UsbPortInfo {
+                vid,
+                pid,
+                serial_number: serial.map(str::to_string),
+                manufacturer: manufacturer.map(str::to_string),
+                product: product.map(str::to_string),
+            }),
+        }
+    }
+
+    #[test]
+    fn every_profile_passes_its_own_brand_check() {
+        for profile in PROFILES {
+            // `is_supported` lowercases the manufacturer only
+            assert_eq!(
+                profile.brand_marker.to_ascii_lowercase(),
+                profile.brand_marker
+            );
+            // the manufacturer the fallback passes substitute must be supported
+            assert!(profile
+                .fallback_manufacturer
+                .to_ascii_lowercase()
+                .contains(profile.brand_marker));
+        }
+    }
+
+    #[test]
+    fn descriptor_pass_takes_the_product_of_the_profile_under_its_brand() {
+        let product = Some(LISLE_RACK.product);
+        let ports = [
+            usb_port("/dev/a", 1, 2, Some("SC1"), Some(MFR), product),
+            // the product under a foreign brand, and the brand on another product
+            usb_port("/dev/b", 1, 2, Some("SC2"), Some("Acme Co"), product),
+            usb_port("/dev/c", 1, 2, Some("SC3"), Some(MFR), Some("USB Serial")),
+            // no descriptor strings at all
+            usb_port("/dev/d", 1, 2, Some("SC4"), None, None),
+            // the brand in another letter case
+            usb_port("/dev/e", 3, 4, None, Some("LISLE DESIGN"), product),
+            serialport::SerialPortInfo {
+                port_name: "/dev/f".into(),
+                port_type: SerialPortType::PciPort,
+            },
+        ];
+        let mut racks: Vec<RackInfo> = Vec::new();
+        collect_by_descriptor(&LISLE_RACK, &ports, &mut racks);
+        let names: Vec<&str> = racks.iter().map(|r| r.port_name.as_str()).collect();
+        assert_eq!(names, ["/dev/a", "/dev/e"]);
+        assert!(racks.iter().all(|r| r.matched_by == "descriptor"));
+        // the strings and the chip identity are taken as the device reports them
+        assert_eq!(racks[0].serial.as_deref(), Some("SC1"));
+        assert_eq!(racks[0].manufacturer.as_deref(), Some(MFR));
+        assert_eq!(racks[0].product.as_deref(), product);
+        assert_eq!((racks[0].vid, racks[0].pid), (1, 2));
+        assert_eq!(racks[1].serial, None);
+        // a port already collected is not collected again
+        collect_by_descriptor(&LISLE_RACK, &ports, &mut racks);
+        assert_eq!(racks.len(), 2);
+    }
+
+    #[test]
+    fn chip_pass_takes_the_chip_with_a_serial_of_the_scheme() {
+        let (vid, pid) = (LISLE_RACK.fallback_vid, LISLE_RACK.fallback_pid);
+        let ports = [
+            // the driver's strings and the suffixed serial
+            usb_port(
+                "COM3",
+                vid,
+                pid,
+                Some("SC1799A"),
+                Some("FTDI"),
+                Some("USB Serial Port"),
+            ),
+            // the chip with a serial outside the scheme, and without one
+            usb_port("COM4", vid, pid, Some("A5XK3RJT"), Some("FTDI"), None),
+            usb_port("COM5", vid, pid, None, None, None),
+            // a serial of the scheme on another chip
+            usb_port("COM6", vid, pid ^ 1, Some("SC1800"), None, None),
+            usb_port("COM7", vid ^ 1, pid, Some("SC1801"), None, None),
+        ];
+        let mut racks: Vec<RackInfo> = Vec::new();
+        collect_by_chip_identity(&LISLE_RACK, &ports, &mut racks);
+        assert_eq!(racks.len(), 1);
+        let rack = &racks[0];
+        assert_eq!(rack.port_name, "COM3");
+        assert_eq!(rack.matched_by, "chip");
+        assert_eq!((rack.vid, rack.pid), (vid, pid));
+        // the serial is normalised and the canonical strings are substituted
+        assert_eq!(rack.serial.as_deref(), Some("SC1799"));
+        assert_eq!(
+            rack.manufacturer.as_deref(),
+            Some(LISLE_RACK.fallback_manufacturer)
+        );
+        assert_eq!(rack.product.as_deref(), Some(LISLE_RACK.product));
+        // which passes the connect-time gate and gives the descriptor's rack id
+        assert!(rack.is_supported());
+        assert_eq!(rack.rack_id(), "SC1799");
+    }
+
+    #[test]
+    fn a_port_matched_by_an_earlier_pass_is_not_matched_again() {
+        let (vid, pid) = (LISLE_RACK.fallback_vid, LISLE_RACK.fallback_pid);
+        let product = Some(LISLE_RACK.product);
+        let ports = [usb_port(
+            "COM3",
+            vid,
+            pid,
+            Some("SC1799A"),
+            Some(MFR),
+            product,
+        )];
+        let mut racks: Vec<RackInfo> = Vec::new();
+        collect_by_descriptor(&LISLE_RACK, &ports, &mut racks);
+        collect_by_chip_identity(&LISLE_RACK, &ports, &mut racks);
+        assert_eq!(racks.len(), 1);
+        assert_eq!(racks[0].matched_by, "descriptor");
+        let mut racks: Vec<RackInfo> = Vec::new();
+        collect_by_chip_identity(&LISLE_RACK, &ports, &mut racks);
+        collect_by_descriptor(&LISLE_RACK, &ports, &mut racks);
+        assert_eq!(racks.len(), 1);
+        assert_eq!(racks[0].matched_by, "chip");
+    }
+
+    #[test]
+    fn open_failures_are_counted_per_port_and_per_error() {
+        // Port names no other test uses: the list is process-wide.
+        const A: &str = "test:open_failure:a";
+        const B: &str = "test:open_failure:b";
+        assert_eq!(count_open_failure(A, "busy"), 1);
+        assert_eq!(count_open_failure(A, "busy"), 2);
+        // another port counts on its own
+        assert_eq!(count_open_failure(B, "busy"), 1);
+        assert_eq!(count_open_failure(A, "busy"), 3);
+        // a different error starts the count of its port over
+        assert_eq!(count_open_failure(A, "gone"), 1);
+        assert_eq!(count_open_failure(A, "gone"), 2);
+        assert_eq!(count_open_failure(B, "busy"), 2);
     }
 }

@@ -281,4 +281,50 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_config_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = unique_tmp_dir("mode");
+        let path = dir.join("config.yaml");
+
+        save_config(&path, &sample_config()).expect("save");
+        let mode = fs::metadata(&path).expect("meta").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        // a temp file left by a crashed save, readable by everyone
+        let tmp_path = dir.join("config.yaml.tmp");
+        fs::write(&tmp_path, b"leftover").expect("write leftover");
+        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o644)).expect("chmod");
+        save_config(&path, &sample_config()).expect("save over the leftover");
+        let mode = fs::metadata(&path).expect("meta").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(!tmp_path.exists(), "tmp file must be renamed away");
+        assert_eq!(load_config(&path).expect("load").cards.len(), 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_fails_on_a_missing_file() {
+        let dir = unique_tmp_dir("missing");
+
+        assert!(load_config(&dir.join("config.yaml")).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_into_a_missing_directory_fails_and_leaves_nothing() {
+        let dir = unique_tmp_dir("no_parent");
+        let missing = dir.join("missing");
+
+        let saved = save_config(&missing.join("config.yaml"), &sample_config());
+        assert!(saved.is_err());
+        assert!(!missing.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -18,10 +18,16 @@ import {
   nextViewSlot,
   VIEW_SWITCH_BAND,
   parseViewPrefs,
+  parseOpenGroups,
+  isGroupOpen,
   WIDE_WINDOW_AT,
   SORTERS,
   slotMapCells,
   slotsLine,
+  faultDetail,
+  unservedShort,
+  unservedDetail,
+  daysToExpiry,
   type CardEntry,
 } from './cardBoard'
 import type { RackState, Reader, SmartCard } from './models'
@@ -35,7 +41,15 @@ function reader(over: Partial<Reader> = {}): Reader {
 }
 
 function rack(over: Partial<RackState> = {}): RackState {
-  return { id: 'r1', connected: true, name: 'Rack', serial: 'LSL-1', cards: [], ...over }
+  return {
+    id: 'r1',
+    connected: true,
+    name: 'Rack',
+    serial: 'LSL-1',
+    cards: [],
+    scan_complete: false,
+    ...over,
+  }
 }
 
 describe('buildGroups', () => {
@@ -72,7 +86,6 @@ describe('buildGroups', () => {
           online: true,
           authentication: true,
         }),
-        reader({ name: 'gone', status: 'UNKNOWN', iccid: '01', card_number: 'AAAA000000000001' }),
       ],
       [],
       cards,
@@ -87,7 +100,6 @@ describe('buildGroups', () => {
       'offline',
       'online',
       'active',
-      'empty',
     ])
     expect(rows[3]?.name).toBe('A')
     expect(rows[1]?.iccid).toBe('FF')
@@ -182,6 +194,88 @@ describe('buildGroups', () => {
     expect(none.entries.map((e) => e.number)).toEqual(['YYY0000000000001', 'ZZZ0000000000001'])
     expect(none.entries.every((e) => e.status === 'absent')).toBe(true)
   })
+
+  it('keeps an inserted card whose number the configuration does not hold', () => {
+    const groups = buildGroups(
+      [reader({ iccid: '01', card_number: 'GONE000000000001', online: true })],
+      [],
+      {},
+    )
+    expect(groups.map((g) => g.kind)).toEqual(['reader'])
+    const row = groups[0]!.entries[0]!
+    expect(row.status).toBe('online')
+    expect(row.number).toBe('GONE000000000001')
+    expect(row.name).toBe('')
+    expect(row.card).toBeUndefined()
+  })
+
+  it('shows a number held by a reader and a rack in both places, never as not inserted', () => {
+    const cards: Record<string, SmartCard> = { AAAA000000000001: { name: 'A', iccid: '01' } }
+    const groups = buildGroups(
+      [reader({ iccid: '01', card_number: 'AAAA000000000001' })],
+      [rack({ cards: [{ slot: 3, iccid: '01', card_number: 'AAAA000000000001' }] })],
+      cards,
+    )
+    expect(groups.map((g) => g.kind)).toEqual(['reader', 'rack'])
+    expect(groups.flatMap((g) => g.entries).map((e) => e.number)).toEqual([
+      'AAAA000000000001',
+      'AAAA000000000001',
+    ])
+    expect(new Set(groups.flatMap((g) => g.entries).map((e) => e.key)).size).toBe(2)
+  })
+
+  it('labels duplicate rack names without a serial by the rack id', () => {
+    const groups = buildGroups(
+      [],
+      [rack({ id: 'a', serial: null }), rack({ id: 'b', serial: '' })],
+      {},
+    )
+    expect(groups.slice(1).map((g) => g.label)).toEqual(['Rack · a', 'Rack · b'])
+    expect(groups.slice(1).map((g) => g.subtitle)).toEqual(['connected', 'connected'])
+  })
+
+  it('leaves the server problem of a card unexplained while its rack is disconnected', () => {
+    const row = buildGroups(
+      [],
+      [
+        rack({
+          connected: false,
+          cards: [
+            {
+              slot: 1,
+              iccid: '01',
+              card_number: 'AAAA000000000001',
+              online: true,
+              problem: 'not_registered',
+            },
+          ],
+        }),
+      ],
+      { AAAA000000000001: { name: 'A', iccid: '01' } },
+    )[1]!.entries[0]!
+    expect(row.status).toBe('offline')
+    expect(row.unserved).toBeUndefined()
+    expect(authLine(row, NOW)).toEqual({ text: 'rack disconnected', tone: 'danger' })
+    expect(needsAttention(row, NOW)).toBe(false)
+  })
+
+  it('ignores the server problem of a reader card without a session', () => {
+    const row = buildGroups(
+      [
+        reader({
+          iccid: '01',
+          card_number: 'AAAA000000000001',
+          online: false,
+          problem: 'not_registered',
+        }),
+      ],
+      [],
+      { AAAA000000000001: { name: 'A', iccid: '01' } },
+    )[0]!.entries[0]!
+    expect(row.status).toBe('offline')
+    expect(row.unserved).toBeUndefined()
+    expect(authLine(row, NOW).text).toBe('no auth yet')
+  })
 })
 
 describe('readerModelName', () => {
@@ -226,6 +320,86 @@ describe('needsAttention', () => {
     expect(needsAttention(entry({ status: 'unlinked', card: { expire: 1 } }), NOW)).toBe(false)
     expect(needsAttention(entry({ status: 'empty', card: { expire: 1 } }), NOW)).toBe(false)
   })
+
+  it('flags an expiry up to 30 whole days ahead, not 31', () => {
+    const at = (days: number, extraS = 0) =>
+      needsAttention(entry({ card: { expire: nowS + days * DAY_S + extraS } }), NOW)
+    expect(at(30)).toBe(true)
+    expect(at(30, DAY_S - 1)).toBe(true)
+    expect(at(31)).toBe(false)
+  })
+
+  it('flags a slot fault even on an unknown card', () => {
+    expect(needsAttention(entry({ status: 'unlinked', card: undefined, fault: '' }), NOW)).toBe(
+      true,
+    )
+    expect(
+      needsAttention(entry({ status: 'error', card: undefined, fault: 'no_reply' }), NOW),
+    ).toBe(true)
+  })
+
+  it('flags a reader card the server refuses, not one it has yet to confirm', () => {
+    const row = (problem: string) =>
+      buildGroups(
+        [reader({ iccid: '01', card_number: 'AAAA000000000001', online: true, problem })],
+        [],
+        { AAAA000000000001: { name: 'A', iccid: '01' } },
+      )[0]!.entries[0]!
+    expect(needsAttention(row('wrong_device_type'), NOW)).toBe(true)
+    expect(needsAttention(row('unconfirmed'), NOW)).toBe(false)
+  })
+})
+
+describe('daysToExpiry', () => {
+  it('counts whole days, negative once expired', () => {
+    const days = (expire: number) => daysToExpiry(entry({ card: { expire } }), NOW)
+    expect(days(nowS)).toBe(0)
+    expect(days(nowS + DAY_S - 1)).toBe(0)
+    expect(days(nowS + DAY_S)).toBe(1)
+    expect(days(nowS - 1)).toBe(-1)
+    expect(days(nowS - DAY_S - 1)).toBe(-2)
+  })
+
+  it('is null without an expiry date', () => {
+    expect(daysToExpiry(entry({ card: { expire: 0 } }), NOW)).toBeNull()
+    expect(daysToExpiry(entry({ card: { expire: null } }), NOW)).toBeNull()
+    expect(daysToExpiry(entry({ card: {} }), NOW)).toBeNull()
+    expect(daysToExpiry(entry({ card: undefined }), NOW)).toBeNull()
+  })
+})
+
+describe('fault and server problem texts', () => {
+  it('explains every slot fault reason, and an unknown one in general terms', () => {
+    expect(faultDetail('rack_error')).toBe('the rack reports the card in this slot in error')
+    expect(faultDetail('unexpected_reply')).toBe(
+      'the reader of the slot answered with an unexpected reply',
+    )
+    expect(faultDetail('no_reply')).toBe('the reader of the slot did not answer')
+    expect(faultDetail('serial_queue_timeout')).toBe(faultDetail('no_reply'))
+    expect(faultDetail('truncated')).toBe('the reply of the reader was cut off')
+    expect(faultDetail('')).toBe('the card in this slot could not be read')
+    expect(faultDetail('something_new')).toBe(faultDetail(''))
+  })
+
+  it('names the server problem shortly, and an unknown one in general terms', () => {
+    expect(unservedShort('unconfirmed')).toBe('waiting for the server')
+    expect(unservedShort('not_registered')).toBe('not created on the server')
+    expect(unservedShort('wrong_device_type')).toBe('wrong device type on the server')
+    expect(unservedShort('something_new')).toBe('not served by the server')
+  })
+
+  it('tells what to do about each server problem', () => {
+    expect(unservedDetail('unconfirmed')).toBe('The server has not confirmed this card yet.')
+    expect(unservedDetail('not_registered')).toContain('Create a device')
+    expect(unservedDetail('wrong_device_type')).toContain('another device type')
+    for (const reason of ['not_registered', 'wrong_device_type']) {
+      expect(unservedDetail(reason)).toContain("'Tacho Bridge Card'")
+      expect(unservedDetail(reason)).toContain('asks the server again')
+    }
+    expect(unservedDetail('something_new')).toBe(
+      'The server does not serve this card. Check its device on the server.',
+    )
+  })
 })
 
 describe('filters', () => {
@@ -252,6 +426,18 @@ describe('filters', () => {
     expect(matchesStatus(entry({ status: 'online' }), 'active', NOW)).toBe(false)
     expect(matchesStatus(entry({ status: 'offline' }), 'online', NOW)).toBe(false)
   })
+
+  it('keeps only the cards that need attention in the attention view', () => {
+    expect(matchesStatus(entry(), 'attention', NOW)).toBe(false)
+    expect(matchesStatus(entry({ card: { expire: nowS + DAY_S } }), 'attention', NOW)).toBe(true)
+    expect(matchesStatus(entry({ card: { last_auth: [nowS, false] } }), 'attention', NOW)).toBe(
+      true,
+    )
+    // An empty reader is in no filtered view, whatever its stale fields say.
+    expect(
+      matchesStatus(entry({ status: 'empty', card: { expire: 1 }, fault: '' }), 'attention', NOW),
+    ).toBe(false)
+  })
 })
 
 describe('SORTERS', () => {
@@ -275,6 +461,38 @@ describe('SORTERS', () => {
     const c = entry({ slot: 3, name: '', number: 'A000000000000001' })
     expect([a, b, c].sort(SORTERS.name).map((e) => e.slot)).toEqual([3, 2, 1])
   })
+
+  it('sorts by slot number, not by slot label', () => {
+    const rows = [entry({ slot: 10 }), entry({ slot: 2 }), entry({ slot: 1 })]
+    expect(rows.sort(SORTERS.slot).map((e) => e.slot)).toEqual([1, 2, 10])
+  })
+
+  it('sorts by name, falling back to the number of an unnamed card', () => {
+    const a = entry({ slot: 1, name: 'Zeta' })
+    const b = entry({ slot: 2, name: '', number: 'M000000000000001' })
+    const c = entry({ slot: 3, name: 'Alpha' })
+    expect([a, b, c].sort(SORTERS.name).map((e) => e.slot)).toEqual([3, 2, 1])
+  })
+
+  it('leaves equal names in the order they came in', () => {
+    const a = entry({ slot: 5, name: 'Same' })
+    const b = entry({ slot: 2, name: 'Same' })
+    expect(SORTERS.name(a, b)).toBe(0)
+    expect([a, b].sort(SORTERS.name).map((e) => e.slot)).toEqual([5, 2])
+  })
+
+  it('orders rows without any title by slot', () => {
+    const a = entry({ slot: 4, name: '', number: '' })
+    const b = entry({ slot: 2, name: '', number: '' })
+    expect([a, b].sort(SORTERS.name).map((e) => e.slot)).toEqual([2, 4])
+  })
+
+  it('breaks expiry and authentication ties by slot', () => {
+    const a = entry({ slot: 3, card: { expire: nowS, last_auth: [100, true] } })
+    const b = entry({ slot: 1, card: { expire: nowS, last_auth: [100, false] } })
+    expect([a, b].sort(SORTERS.exp).map((e) => e.slot)).toEqual([1, 3])
+    expect([a, b].sort(SORTERS.auth).map((e) => e.slot)).toEqual([1, 3])
+  })
 })
 
 describe('row lines', () => {
@@ -283,6 +501,20 @@ describe('row lines', () => {
     expect(formatAgo(nowS - 5 * 60, NOW)).toBe('5 min ago')
     expect(formatAgo(nowS - 3 * 3600, NOW)).toBe('3 h ago')
     expect(formatAgo(nowS - 2 * DAY_S, NOW)).toBe('2 d ago')
+  })
+
+  it('switches the unit of relative time at whole minutes, hours and days', () => {
+    const ago = (minutes: number, extraS = 0) => formatAgo(nowS - minutes * 60 - extraS, NOW)
+    expect(ago(0, 59)).toBe('just now')
+    expect(ago(1)).toBe('1 min ago')
+    expect(ago(59, 59)).toBe('59 min ago')
+    expect(ago(60)).toBe('1 h ago')
+    expect(ago(1439, 59)).toBe('23 h ago')
+    expect(ago(1440)).toBe('1 d ago')
+  })
+
+  it('shows a timestamp from the future as just now', () => {
+    expect(formatAgo(nowS + 3600, NOW)).toBe('just now')
   })
 
   it('describes the session and the last authentication', () => {
@@ -313,6 +545,39 @@ describe('row lines', () => {
     )
   })
 
+  it('keeps the failed last authentication of a card that is not inserted', () => {
+    const bad: [number, boolean] = [nowS - 300, false]
+    expect(authLine(entry({ status: 'absent', card: { last_auth: bad } }), NOW)).toEqual({
+      text: 'last auth 5 min ago',
+      tone: 'danger',
+    })
+  })
+
+  it('reports a card that never authenticated before its missing session', () => {
+    expect(authLine(entry({ status: 'offline', card: {} }), NOW)).toEqual({
+      text: 'no auth yet',
+      tone: 'muted',
+    })
+    expect(authLine(entry({ status: 'offline', card: undefined }), NOW).text).toBe('no auth yet')
+  })
+
+  it('puts a disconnected rack above everything but an empty reader', () => {
+    const down = { text: 'rack disconnected', tone: 'danger' }
+    expect(authLine(entry({ rackDown: true, status: 'active' }), NOW)).toEqual(down)
+    expect(authLine(entry({ rackDown: true, fault: 'rack_error' }), NOW)).toEqual(down)
+    expect(authLine(entry({ rackDown: true, status: 'unlinked' }), NOW)).toEqual(down)
+    expect(authLine(entry({ rackDown: true, status: 'empty' }), NOW)).toEqual({
+      text: '',
+      tone: 'muted',
+    })
+  })
+
+  it('shows a running authentication above a slot fault', () => {
+    expect(authLine(entry({ status: 'active', fault: 'rack_error' }), NOW).text).toBe(
+      'authenticating…',
+    )
+  })
+
   it('describes the expiry', () => {
     expect(expiryLine(entry({ card: { expire: nowS - DAY_S } }), NOW)).toEqual({
       text: 'expired 2026-10-27',
@@ -324,6 +589,34 @@ describe('row lines', () => {
     })
     expect(expiryLine(entry({ card: { expire: nowS + 100 * DAY_S } }), NOW).tone).toBe('muted')
     expect(expiryLine(entry({ card: {} }), NOW).text).toBe('')
+  })
+
+  it('hides the expiry of an unknown card and of a slot in error', () => {
+    const card = { expire: nowS - DAY_S }
+    expect(expiryLine(entry({ status: 'unlinked', card }), NOW)).toEqual({
+      text: '',
+      tone: 'muted',
+    })
+    expect(expiryLine(entry({ status: 'error', card }), NOW)).toEqual({ text: '', tone: 'muted' })
+  })
+
+  it('warns on the last day and through the thirtieth, then shows the date', () => {
+    expect(expiryLine(entry({ card: { expire: nowS + 3600 } }), NOW)).toEqual({
+      text: 'expires in 0 d',
+      tone: 'warn',
+    })
+    expect(expiryLine(entry({ card: { expire: nowS + 30 * DAY_S } }), NOW)).toEqual({
+      text: 'expires in 30 d',
+      tone: 'warn',
+    })
+    expect(expiryLine(entry({ card: { expire: nowS + 31 * DAY_S } }), NOW)).toEqual({
+      text: 'exp 2026-11-28',
+      tone: 'muted',
+    })
+    expect(expiryLine(entry({ card: { expire: nowS - 1 } }), NOW)).toEqual({
+      text: 'expired 2026-10-28',
+      tone: 'danger',
+    })
   })
 })
 
@@ -418,6 +711,26 @@ describe('tileLine', () => {
     expect(tileLine(entry({ status: 'unlinked', iccid: '' }), NOW).text).toBe('ICCID not read')
     expect(tileLine(entry({ status: 'empty' }), NOW).text).toBe('empty reader')
   })
+
+  it('reports the slot fault of an unknown card instead of the invitation to link it', () => {
+    expect(
+      tileLine(entry({ status: 'unlinked', card: undefined, fault: 'rack_error' }), NOW),
+    ).toEqual({ text: 'card error', tone: 'danger' })
+    expect(tileLine(entry({ status: 'unlinked', card: undefined, fault: '' }), NOW)).toEqual({
+      text: 'identification failed',
+      tone: 'danger',
+    })
+  })
+
+  it('shows an upcoming expiry over a muted server wait, not over a refusal', () => {
+    const card = { expire: nowS + 5 * DAY_S }
+    expect(tileLine(entry({ status: 'offline', unserved: 'unconfirmed', card }), NOW).text).toBe(
+      'expires in 5 d',
+    )
+    expect(tileLine(entry({ status: 'offline', unserved: 'not_registered', card }), NOW).text).toBe(
+      'not created on the server',
+    )
+  })
 })
 
 describe('view prefs', () => {
@@ -467,6 +780,49 @@ describe('view prefs', () => {
   })
 })
 
+describe('group fold state', () => {
+  it('keeps the stored booleans and drops everything else', () => {
+    expect(parseOpenGroups('{"rack:r1":false,"none":true}')).toEqual({
+      'rack:r1': false,
+      none: true,
+    })
+    expect(parseOpenGroups('{"rack:r1":false,"readers":"yes","none":1,"x":null}')).toEqual({
+      'rack:r1': false,
+    })
+  })
+
+  it('starts from the defaults on a missing or broken value', () => {
+    expect(parseOpenGroups(null)).toEqual({})
+    expect(parseOpenGroups('')).toEqual({})
+    expect(parseOpenGroups('not json')).toEqual({})
+    expect(parseOpenGroups('[true]')).toEqual({})
+    expect(parseOpenGroups('true')).toEqual({})
+    expect(parseOpenGroups('null')).toEqual({})
+  })
+
+  it('expands readers and racks and folds the not-inserted list by default', () => {
+    expect(isGroupOpen({}, 'readers')).toBe(true)
+    expect(isGroupOpen({}, readerGroupId('ACS ACR39U'))).toBe(true)
+    expect(isGroupOpen({}, 'rack:r1')).toBe(true)
+    expect(isGroupOpen({}, 'none')).toBe(false)
+  })
+
+  it('follows the saved choice of a group', () => {
+    expect(isGroupOpen({ 'rack:r1': false }, 'rack:r1')).toBe(false)
+    expect(isGroupOpen({ 'rack:r1': false }, 'rack:r2')).toBe(true)
+    expect(isGroupOpen({ none: true }, 'none')).toBe(true)
+  })
+
+  it('applies the choice saved for the readers group to a reader model without its own', () => {
+    const model = readerGroupId('ACS ACR39U')
+    expect(isGroupOpen({ readers: false }, model)).toBe(false)
+    expect(isGroupOpen({ readers: false, [model]: true }, model)).toBe(true)
+    expect(isGroupOpen({ readers: true, [model]: false }, model)).toBe(false)
+    // Only reader groups: a rack does not follow it.
+    expect(isGroupOpen({ readers: false }, 'rack:r1')).toBe(true)
+  })
+})
+
 describe('slotMapCells', () => {
   const table = {
     hi: 36,
@@ -481,6 +837,7 @@ describe('slotMapCells', () => {
       error: [32],
       absent: [21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
     },
+    errors: [],
   }
 
   it('is empty without a table', () => {
@@ -523,6 +880,7 @@ describe('slotMapCells', () => {
           error: [],
           absent: [],
         },
+        errors: [],
       },
     })
     const cards: Record<string, SmartCard> = { AAAA000000000005: { name: 'Fleet 5', iccid: 'I5' } }
@@ -542,20 +900,111 @@ describe('slotMapCells', () => {
         occupied: 0,
         free: 3,
         states: { free: [1, 3], faulty: [], card: [], discovered: [], error: [], absent: [] },
+        errors: [],
       },
     })
     expect(slotMapCells(r, []).map((c) => c.slot)).toEqual([1, 3])
   })
+
+  it('names the identified card of a cell in error, without a session state', () => {
+    const r = rack({
+      cards: [{ slot: 2, iccid: 'I2', card_number: 'AAAA000000000002', online: true }],
+      slots: {
+        hi: 2,
+        total: 2,
+        occupied: 1,
+        free: 1,
+        states: { free: [1], faulty: [], card: [], discovered: [], error: [2], absent: [] },
+        errors: [{ slot: 2, reason: 'rack_error' }],
+      },
+    })
+    const cards: Record<string, SmartCard> = { AAAA000000000002: { name: 'Fleet 2', iccid: 'I2' } }
+    const entries = buildGroups([], [r], cards).find((g) => g.id === 'rack:r1')!.entries
+    expect(entries.map((e) => [e.slot, e.status, e.fault])).toEqual([[2, 'online', 'rack_error']])
+    const cell = slotMapCells(r, entries)[1]!
+    expect(cell.cls).toBe('error')
+    expect(cell.status).toBeUndefined()
+    expect(cell.title).toBe(
+      'Slot 2 · card in error · the rack reports the card in this slot in error · AAAA000000000002 (Fleet 2)',
+    )
+  })
+
+  it('marks a discovered card that is not in the configuration as unknown', () => {
+    const r = rack({
+      cards: [
+        { slot: 1, iccid: 'I1', card_number: null },
+        { slot: 2, iccid: 'I2', card_number: 'AAAA000000000002' },
+      ],
+      slots: {
+        hi: 3,
+        total: 3,
+        occupied: 3,
+        free: 0,
+        states: { free: [], faulty: [], card: [], discovered: [1, 2, 3], error: [], absent: [] },
+        errors: [],
+      },
+    })
+    const entries = buildGroups([], [r], {}).find((g) => g.id === 'rack:r1')!.entries
+    const cells = slotMapCells(r, entries)
+    expect(cells.map((c) => c.status)).toEqual(['unlinked', 'offline', undefined])
+    expect(cells.map((c) => c.title)).toEqual([
+      'Slot 1 · card · unknown / not identified',
+      // A number without a name, and no session.
+      'Slot 2 · card · AAAA000000000002 · offline',
+      // A discovered slot without a card row has nothing to add.
+      'Slot 3 · card',
+    ])
+  })
+})
+
+describe('slotsLine', () => {
+  const line = (free: number, faulty: number[], error: number[]) =>
+    slotsLine(
+      rack({
+        slots: {
+          hi: 8,
+          total: 8,
+          occupied: 8 - free,
+          free,
+          states: { free: [], faulty, card: [], discovered: [], error, absent: [] },
+          errors: [],
+        },
+      }),
+    )
+
+  it('takes the faulty readers out of the free count, never below zero', () => {
+    expect(line(5, [1, 2], [])).toBe('8 slots · 3 used · 3 free · 2 faulty')
+    expect(line(1, [1, 2], [])).toBe('8 slots · 7 used · 0 free · 2 faulty')
+  })
+
+  it('counts the cards in error, in the singular and the plural', () => {
+    expect(line(4, [], [3])).toBe('8 slots · 4 used · 4 free · 1 error')
+    expect(line(4, [], [3, 4])).toBe('8 slots · 4 used · 4 free · 2 errors')
+  })
+
+  it('says 1 slot for a chain of one reader', () => {
+    const r = rack({
+      slots: {
+        hi: 1,
+        total: 1,
+        occupied: 0,
+        free: 1,
+        states: { free: [1], faulty: [], card: [], discovered: [], error: [], absent: [] },
+        errors: [],
+      },
+    })
+    expect(slotsLine(r)).toBe('1 slot · 0 used · 1 free')
+  })
 })
 
 describe('slots in error', () => {
-  const table = (error: number[], errors?: { slot: number; reason: string }[]) => ({
+  const table = (error: number[], errors: { slot: number; reason: string }[] = []) => ({
     hi: 6,
     total: 6,
     occupied: 3,
     free: 3,
     states: { free: [1, 3, 5], faulty: [], card: [], discovered: [2, 6], error, absent: [] },
-    ...(errors ? { errors } : {}),
+    errors,
   })
   const cards: Record<string, SmartCard> = { AAAA000000000006: { name: 'Fleet 6', iccid: 'I6' } }
   const entriesOf = (r: RackState) => buildGroups([], [r], cards).find((g) => g.id === 'rack:r1')!
@@ -602,7 +1051,7 @@ describe('slots in error', () => {
     expect(authLine(row!, NOW)).toEqual({ text: 'card error', tone: 'danger' })
   })
 
-  it('works without reasons and ignores the table of a disconnected rack', () => {
+  it('works without a reason and ignores the table of a disconnected rack', () => {
     const noReasons = entriesOf(rack({ slots: table([4]) })).entries
     expect(noReasons.map((e) => [e.slot, e.status, e.fault])).toEqual([[4, 'error', '']])
     expect(entriesOf(rack({ connected: false, slots: table([4]) })).entries).toEqual([])

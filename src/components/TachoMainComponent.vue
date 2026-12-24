@@ -42,7 +42,6 @@ function handleCardsSync(raw: unknown): void {
     console.warn('global-cards-sync: ignoring malformed payload', raw)
     return
   }
-  console.debug('event payload: ', raw)
   applyReaderEvent(state.readers, raw)
 }
 
@@ -59,8 +58,6 @@ function handleRackState(raw: unknown): void {
 // Saving and removing cards
 
 const saveCardNumber = async (cardNumber: string, content: SmartCard): Promise<boolean> => {
-  console.log(`Card Number: ${cardNumber}, Card iccid: ${content.iccid}`)
-
   // The backend reconnects the affected card itself after a successful save
   // (PCSC rescan + pending rack cards), no explicit sync call is needed here.
   // The local card list is NOT updated here: on success the backend emits
@@ -73,7 +70,6 @@ const saveCardNumber = async (cardNumber: string, content: SmartCard): Promise<b
       cardnumber: cardNumber,
       content: content,
     })
-    console.log('Card number updated successfully')
     return true
   } catch (error) {
     console.error(`Failed to update card ${cardNumber}:`, error)
@@ -87,7 +83,6 @@ const saveCardNumber = async (cardNumber: string, content: SmartCard): Promise<b
 const removeCard = async (cardNumber: string): Promise<boolean> => {
   try {
     await invoke('remove_card', { cardnumber: cardNumber })
-    console.log('Card removed:', cardNumber)
     return true
   } catch (error) {
     console.error('Failed to remove card:', error)
@@ -101,7 +96,6 @@ function handleCardConfigUpdated(raw: unknown): void {
     console.warn('global-card-config-updated: ignoring malformed payload', raw)
     return
   }
-  console.debug('event payload: ', raw)
 
   if (raw.content) {
     state.cards[raw.card_number] = { ...raw.content }

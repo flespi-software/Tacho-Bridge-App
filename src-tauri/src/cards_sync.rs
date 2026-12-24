@@ -915,4 +915,18 @@ mod tests {
         assert_eq!(cards["4220000000490000"].iccid, "00021B3C11170122");
         assert_eq!(cards["4220000000490000"].t_protocol, None);
     }
+
+    #[test]
+    fn lists_that_differ_with_neither_side_changed_are_a_conflict() {
+        // a server that lost its copy and counted up to the same revision again
+        assert_eq!(
+            decide("a", false, Some(&base(5, "a")), 5, "b"),
+            Decision::Conflict
+        );
+        // the same against an empty local list
+        assert_eq!(
+            decide("e", true, Some(&base(5, "e")), 5, "b"),
+            Decision::Conflict
+        );
+    }
 }

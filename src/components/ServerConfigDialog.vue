@@ -336,20 +336,30 @@ import { useQuasar } from 'quasar'
 import { ref, computed, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { notifyError, notifyWarn, notifySuccess, TOAST_SHORT } from '@/composables/notify'
-import {
-  TBA_IDENT_REGEXP,
-  parseThemeMode,
-  type GlobalConfigServerPayload,
-  type ThemeMode,
-} from '@/components/models'
+import type { GlobalConfigServerPayload, ThemeMode } from '@/components/models'
 import { parseChangelog, type ChangelogSection } from '@/components/changelog'
+import {
+  credentialsChanged,
+  darkToTheme,
+  identDigits,
+  identWithPrefix,
+  isHostValid as hostIsValid,
+  isIdentValid as identIsValid,
+  isMissingManifestError,
+  parseServerSettings,
+  seedScope,
+  serverChanged,
+  themeToDark,
+} from '@/components/serverSettings'
+import { readStored, writeStored } from '@/components/storage'
 
 const props = defineProps<{
   modelValue: boolean
   // The last `global-config-server` payload, owned by the layout (its
-  // listener is in place before `frontend-loaded`). The form is (re)seeded
-  // from it on every open, so edits abandoned by Cancel never resurface on
-  // the next open and never ride along with a later, unrelated Save.
+  // listener is in place before `frontend-loaded`). The form is seeded from
+  // it on every open, so edits abandoned by Cancel never resurface on the
+  // next open and never ride along with a later, unrelated Save. Only the
+  // debug log duration is not in the payload and keeps the last choice.
   config: GlobalConfigServerPayload | null
 }>()
 
@@ -357,19 +367,15 @@ const emit = defineEmits<{
   'update:modelValue': [value: boolean]
 }>()
 
+// The ident without its fixed prefix: the field shows the prefix and takes digits only.
 const ident = ref('')
 const identInput = computed({
-  get: () => `TBA${ident.value}`,
+  get: () => identWithPrefix(ident.value),
   set: (val) => {
-    // Strip the fixed prefix even when partially deleted, then keep digits only —
-    // an edit that clips "TBA" must not wipe the digits the user already typed.
-    ident.value = val
-      .replace(/^T?B?A?/i, '')
-      .replace(/\D/g, '')
-      .slice(0, 13)
+    ident.value = identDigits(val)
   },
 })
-const isIdentValid = computed(() => TBA_IDENT_REGEXP.test(identInput.value))
+const isIdentValid = computed(() => identIsValid(identInput.value))
 
 const hostValue = ref('')
 const tlsEnabled = ref(false)
@@ -380,13 +386,8 @@ const tlsWarningOpen = ref(false)
 const tlsWarningSkip = ref(false)
 let tlsPending = false
 function onTlsToggle(value: boolean) {
-  let skip = false
-  try {
-    skip = localStorage.getItem(TLS_WARNING_SKIP_KEY) === 'true'
-  } catch {
-    // no storage: warn every time
-  }
-  if (skip) {
+  // Without a storage the warning shows every time.
+  if (readStored(TLS_WARNING_SKIP_KEY) === 'true') {
     tlsEnabled.value = value
     return
   }
@@ -397,21 +398,9 @@ function onTlsToggle(value: boolean) {
 }
 function confirmTlsToggle() {
   tlsEnabled.value = tlsPending
-  if (tlsWarningSkip.value) {
-    try {
-      localStorage.setItem(TLS_WARNING_SKIP_KEY, 'true')
-    } catch {
-      // no storage: the warning shows again next time
-    }
-  }
+  if (tlsWarningSkip.value) writeStored(TLS_WARNING_SKIP_KEY, 'true')
 }
-// Same rule as the backend's split_host_to_parts: host:port, an IPv6 literal
-// in brackets, port 1..65535.
-const isHostValid = computed(() => {
-  const match = /^(\[[^\]\s]+\]|[^:\s]+):(\d{1,5})$/.exec(hostValue.value.trim())
-  const port = Number(match?.[2])
-  return match !== null && port >= 1 && port <= 65535
-})
+const isHostValid = computed(() => hostIsValid(hostValue.value))
 
 // Server authentication. The fields show the pair in effect (the password
 // too, masked until the eye icon is clicked); the pair is sent to the
@@ -494,22 +483,21 @@ watch(
     if (props.config) seedFromPayload(props.config, true)
     // The theme persists on its own without refreshing `config`: the mode in
     // effect is the truth, or a later Save would send the stale one back.
-    themeMode.value = $q.dark.mode === 'auto' ? 'Auto' : $q.dark.mode ? 'Dark' : 'Light'
+    themeMode.value = darkToTheme($q.dark.mode)
     void refreshAutostartState()
   },
 )
 
 const $q = useQuasar()
 
-// Theme selector. Applies and persists immediately on a user's choice (like
-// the old header button did). Persistence hangs off the control's update
-// event — not a watcher — so seeding the ref from the config on mount cannot
-// trigger a redundant re-persist.
+// Theme selector. Applies and persists immediately on a user's choice.
+// Persistence hangs off the control's update event, not a watcher, so
+// seeding the ref from the config on mount cannot trigger a redundant
+// re-persist.
 const themeMode = ref<ThemeMode>('Auto')
 function onThemeSelected(mode: ThemeMode) {
   themeMode.value = mode
-  if (mode === 'Auto') $q.dark.set('auto')
-  else $q.dark.set(mode === 'Dark')
+  $q.dark.set(themeToDark(mode))
   // update_theme resolves with `false` on a persistence failure instead of
   // rejecting — check the value, or a read-only config dir would fail silently.
   invoke<boolean>('update_theme', { theme: mode })
@@ -542,14 +530,10 @@ const checkForUpdates = async () => {
     }
   } catch (error) {
     console.error('Update check failed:', error)
-    // A channel without a published manifest yet (e.g. the stable channel
-    // before the first stable release ships one) is not a scary failure.
-    const raw = String(error)
-    const noManifest = raw.includes('Could not fetch a valid release JSON')
-    if (noManifest) {
+    if (isMissingManifestError(error)) {
       notifyWarn('No update information is published for this channel yet.')
     } else {
-      notifyError(`Update check failed: ${raw}`)
+      notifyError(`Update check failed: ${String(error)}`)
     }
   } finally {
     checking.value = false
@@ -576,7 +560,6 @@ const saveServerConfig = async () => {
   const theme = themeMode.value
   // Validation runs on the trimmed values, so the same ones are sent.
   const host = hostValue.value.trim()
-  console.log(`server_address: ${host}, ident: ${identInput.value}, theme: ${theme}`)
 
   // Snapshot what the user typed before the first backend call: update_server
   // re-emits `global-config-server` (with the pair still in effect), and that
@@ -593,14 +576,16 @@ const saveServerConfig = async () => {
   // Only a change of what the connections are built from earns a reconnect:
   // it drops every card session, so a save that only switched the theme or
   // the update channel must not abort an authentication in progress.
-  const before = props.config
-  const serverChanged =
-    !before ||
-    (before.host ?? '') !== host ||
-    (before.tls === 'true') !== tlsEnabled.value ||
-    (before.ident ?? '') !== identInput.value
-  const credentialsChanged =
-    !before || (before.auth_enabled === 'true') !== credentials.enabled || credentialsDirty.value
+  const reconnectForServer = serverChanged(props.config, {
+    host,
+    tls: tlsEnabled.value,
+    ident: identInput.value,
+  })
+  const reconnectForCredentials = credentialsChanged(
+    props.config,
+    credentials.enabled,
+    credentialsDirty.value,
+  )
 
   saving.value = true
   try {
@@ -661,11 +646,11 @@ const saveServerConfig = async () => {
   }
 
   // Credentials that were not applied changed nothing to reconnect for.
-  if (!serverChanged && !(credentialsChanged && credentialsApplied)) return
+  if (!reconnectForServer && !(reconnectForCredentials && credentialsApplied)) return
 
   // One backend command restarts the card sessions and the app connection:
-  // split over two calls, a webview reloading in between left the app with
-  // no server connection at all.
+  // split over two calls, a webview reloading in between would leave the app
+  // with no server connection at all.
   try {
     await invoke('manual_sync_cards', { readername: '', restart: true })
   } catch (error) {
@@ -679,46 +664,34 @@ const saveServerConfig = async () => {
 // editing follows the backend, so a server command or reconnect arriving
 // mid-edit cannot replace a field under the cursor.
 function seedFromPayload(payload: GlobalConfigServerPayload, force: boolean) {
-  if (force) {
-    hostValue.value = payload.host ?? ''
-    tlsEnabled.value = payload.tls === 'true'
-    // Seed the backing ref directly, NOT through the identInput setter: the
-    // setter strips dashes/non-digits, so a non-conforming persisted ident
-    // would be silently rewritten here and the next Save would persist the
-    // mangled identity of a device already registered on the server. The
-    // faithful value renders as-is and isIdentValid flags it instead.
-    ident.value = (payload.ident ?? '').replace(/^TBA/i, '')
-    betaUpdates.value = payload.beta_updates === 'true'
-    autoInstallUpdates.value = payload.auto_install_updates === 'true'
+  const seed = parseServerSettings(payload)
+  const scope = seedScope(force, {
+    saving: saving.value,
+    credentialsDirty: credentialsDirty.value,
+    authChoiceDirty: authChoiceDirty.value,
+    debugLogDirty: debugLogDirty.value,
+  })
+  if (scope.server) {
+    hostValue.value = seed.host
+    tlsEnabled.value = seed.tls
+    // The backing ref, not the field: the field keeps digits only.
+    ident.value = seed.identTail
+    betaUpdates.value = seed.betaUpdates
+    autoInstallUpdates.value = seed.autoInstallUpdates
   }
-  // The fields the user is editing stay as typed: the event fired by the
-  // save in progress (or by a reconnect) carries the pair still in effect,
-  // and reflecting it would drop the edit before it is applied.
-  if (force || (!saving.value && !credentialsDirty.value)) {
-    authUsername.value = payload.auth_username ?? ''
-    authPassword.value = payload.auth_password ?? ''
+  if (scope.credentials) {
+    authUsername.value = seed.authUsername
+    authPassword.value = seed.authPassword
   }
-  if (force || (!saving.value && !credentialsDirty.value && !authChoiceDirty.value)) {
-    authEnabled.value = payload.auth_enabled === 'true'
-    // A pair in effect that is not in the file was entered for this run only:
-    // reflect that, otherwise default to saving.
-    const authActive = payload.auth_active === 'true'
-    saveCredentials.value = !(authActive && payload.auth_saved !== 'true')
+  if (scope.authChoice) {
+    authEnabled.value = seed.authEnabled
+    saveCredentials.value = seed.saveCredentials
   }
-  if (force || (!saving.value && !debugLogDirty.value)) {
-    debugLogEnabled.value = payload.debug_log_enabled === 'true'
-  }
+  if (scope.debugLog) debugLogEnabled.value = seed.debugLogEnabled
   // The hint describes the window actually running, not the toggle being edited.
-  const until = Number(payload.debug_log_until ?? '0')
-  debugLogActiveHint.value =
-    payload.debug_log_enabled !== 'true'
-      ? ''
-      : until === 0
-        ? 'Active until switched off'
-        : `Active until ${new Date(until * 1000).toLocaleString()}`
-  const theme = parseThemeMode(payload.dark_theme)
+  debugLogActiveHint.value = seed.debugLogHint
   // Reflect the persisted mode; no watcher, so nothing re-persists.
-  if (theme) themeMode.value = theme
+  if (seed.theme) themeMode.value = seed.theme
 }
 
 // Every backend push: a closed dialog takes it whole, an open one only where

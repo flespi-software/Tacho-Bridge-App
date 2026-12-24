@@ -8,6 +8,7 @@ import {
   isRackSlotsPayload,
   isRackStatePayload,
   isTlsFailure,
+  parseThemeMode,
 } from './models'
 
 describe('isGlobalConfigServerPayload', () => {
@@ -135,9 +136,9 @@ describe('isRackSlotsPayload', () => {
     errors: [{ slot: 6, reason: 'rack_error' }],
   }
 
-  it('accepts a slot table, with or without the error reasons', () => {
+  it('accepts a slot table, with or without slots in error', () => {
     expect(isRackSlotsPayload(slots)).toBe(true)
-    expect(isRackSlotsPayload({ ...slots, errors: undefined })).toBe(true)
+    expect(isRackSlotsPayload({ ...slots, errors: [] })).toBe(true)
   })
 
   it('rejects missing counters, class lists and non-numeric slots', () => {
@@ -149,6 +150,11 @@ describe('isRackSlotsPayload', () => {
     )
     expect(isRackSlotsPayload({ ...slots, states: { ...slots.states, free: ['1'] } })).toBe(false)
     expect(isRackSlotsPayload({ ...slots, errors: {} })).toBe(false)
+    expect(isRackSlotsPayload({ ...slots, errors: undefined })).toBe(false)
+    expect(isRackSlotsPayload({ ...slots, errors: [{ slot: 6 }] })).toBe(false)
+    expect(isRackSlotsPayload({ ...slots, errors: [{ slot: '6', reason: 'rack_error' }] })).toBe(
+      false,
+    )
   })
 })
 
@@ -196,6 +202,7 @@ describe('isRackStatePayload', () => {
     expect(isRackStatePayload(null)).toBe(false)
     expect(isRackStatePayload({ ...rack, id: 1 })).toBe(false)
     expect(isRackStatePayload({ ...rack, connected: 'true' })).toBe(false)
+    expect(isRackStatePayload({ ...rack, scan_complete: undefined })).toBe(false)
     expect(isRackStatePayload({ ...rack, cards: undefined })).toBe(false)
     expect(isRackStatePayload({ ...rack, cards: [null] })).toBe(false)
     expect(isRackStatePayload({ ...rack, cards: [[2]] })).toBe(false)
@@ -219,5 +226,23 @@ describe('isCardConfigPayload', () => {
     expect(isCardConfigPayload({ card_number: '' })).toBe(false)
     expect(isCardConfigPayload({ content: {} })).toBe(false)
     expect(isCardConfigPayload({ card_number: 'A000000000000001', content: 'card' })).toBe(false)
+    expect(isCardConfigPayload({ card_number: 'A000000000000001', content: [] })).toBe(false)
+  })
+})
+
+describe('parseThemeMode', () => {
+  it('keeps the three modes the config stores', () => {
+    expect(parseThemeMode('Auto')).toBe('Auto')
+    expect(parseThemeMode('Light')).toBe('Light')
+    expect(parseThemeMode('Dark')).toBe('Dark')
+  })
+
+  it('yields null for a missing, empty or unknown value, whatever its case', () => {
+    expect(parseThemeMode(undefined)).toBeNull()
+    expect(parseThemeMode('')).toBeNull()
+    expect(parseThemeMode('dark')).toBeNull()
+    expect(parseThemeMode('AUTO')).toBeNull()
+    expect(parseThemeMode('true')).toBeNull()
+    expect(parseThemeMode(' Dark')).toBeNull()
   })
 })

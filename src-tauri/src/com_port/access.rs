@@ -168,4 +168,37 @@ mod tests {
         slots.release(1, true, Some(2));
         assert!(!slots.acquire(1, false, now, 5));
     }
+    #[test]
+    fn same_owner_reacquire_replaces_the_token_and_extends_the_lease() {
+        let mut slots = Slots::default();
+        let now = Instant::now();
+        assert!(slots.acquire(1, true, now, 7));
+        assert!(slots.acquire(1, true, now + Duration::from_secs(60), 8));
+        // the replaced token no longer releases the lease
+        assert!(!slots.release(1, true, Some(7)));
+        // the lease runs from the second acquire
+        assert!(!slots.acquire(1, false, now + Duration::from_secs(124), 1));
+        assert!(slots.release(1, true, Some(8)));
+        assert!(slots.acquire(1, false, now, 1));
+    }
+    #[test]
+    fn release_needs_the_slot_the_owner_and_the_token_of_the_lease() {
+        let mut slots = Slots::default();
+        let now = Instant::now();
+        // nothing is held yet
+        assert!(!slots.release(5, true, None));
+        assert!(slots.acquire(5, true, now, 9));
+        assert!(!slots.release(6, true, Some(9)));
+        assert!(!slots.release(5, false, Some(9)));
+        assert!(!slots.release(5, true, Some(10)));
+        assert!(slots.release(5, true, Some(9)));
+        assert!(!slots.release(5, true, Some(9)));
+        // an expired lease gives way to the other owner, who alone can release it then
+        assert!(slots.acquire(5, false, now, 1));
+        assert!(!slots.acquire(5, true, now + Duration::from_secs(64), 2));
+        assert!(slots.acquire(5, true, now + Duration::from_secs(66), 2));
+        assert!(!slots.release(5, false, Some(1)));
+        assert!(!slots.release(5, false, None));
+        assert!(slots.release(5, true, None));
+    }
 }

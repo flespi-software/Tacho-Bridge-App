@@ -14,19 +14,36 @@ use std::io;
 use super::cache::load_config_to_cache;
 use super::store::{config_write_guard, get_config_path, save_config};
 use super::types::{
-    cards_from_mapping, generate_default_config, generate_ident, ConfigurationFile, ServerConfig,
+    cards_from_mapping, generate_default_config, generate_ident, is_valid_ident, ConfigurationFile,
+    ServerConfig,
 };
+
+/// The ident of a config whose text is no longer YAML (a hand edit that broke
+/// the syntax): its own top-level `ident:` line, while that still holds an
+/// application ident.
+fn ident_from_text(contents: &str) -> Option<String> {
+    contents.lines().find_map(|line| {
+        let value = line.strip_prefix("ident:")?;
+        let value = value.split('#').next().unwrap_or_default().trim();
+        let value = value.trim_matches(|c| c == '"' || c == '\'');
+        is_valid_ident(value).then(|| value.to_string())
+    })
+}
 
 /// Rescues what it can from a config that failed to parse as a whole (a YAML
 /// that is still a mapping but has a mistyped field somewhere): the device
 /// ident, the server block and the cards. Everything else falls back to the
 /// defaults. Above all the ident is kept — a new one makes the device a
-/// different identity on the platform.
+/// different identity on the platform. Of a text that is not a YAML mapping
+/// only the ident is looked for.
 fn salvage_config(contents: &str) -> ConfigurationFile {
     let mut config = generate_default_config();
     let Ok(serde_norway::Value::Mapping(root)) =
         serde_norway::from_str::<serde_norway::Value>(contents)
     else {
+        if let Some(ident) = ident_from_text(contents) {
+            config.ident = Some(ident);
+        }
         return config;
     };
     if let Some(ident) = root.get("ident").and_then(|v| v.as_str()) {
@@ -113,12 +130,6 @@ pub fn replay_access_warning() {
     }
 }
 
-/// Initializes the configuration file.
-/// This function creates a default configuration file if it does not exist, and loads it into the cache.
-///
-/// Safe to call repeatedly: besides startup it is retried in the background
-/// after a failed startup (lib.rs `spawn_config_init_retry`) and by a settings
-/// save while the config is still missing (`update_server`).
 /// Set once this run has a copy of the unparseable config (see `init_config`).
 static BACKED_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -144,6 +155,12 @@ fn restore_moved_original(original: &std::path::Path, config_path: &std::path::P
     }
 }
 
+/// Initializes the configuration file: creates a default one if it does not
+/// exist, and loads it into the cache.
+///
+/// Safe to call repeatedly: besides startup it is retried in the background
+/// after a failed startup (`spawn_config_init_retry`) and by a settings save
+/// while the config is still missing (`update_server`).
 pub fn init_config() -> io::Result<()> {
     // Startup also participates in the write serialization: a card task or a
     // settings save may be persisting while the startup retry re-inits.
@@ -341,6 +358,30 @@ cards:
         assert!(!moved.exists());
         assert!(!BACKED_UP.load(std::sync::atomic::Ordering::SeqCst));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn salvage_of_broken_yaml_keeps_the_ident() {
+        for text in [
+            "ident: TBA0000000000001\nserver:\n  host: [mqtt.example.com\n",
+            "server: {\nident: \"TBA0000000000001\"  # this application\n",
+            "ident: 'TBA0000000000001'\r\nserver: [\r\n",
+        ] {
+            assert!(serde_norway::from_str::<serde_norway::Value>(text).is_err());
+            assert_eq!(
+                salvage_config(text).ident.as_deref(),
+                Some("TBA0000000000001")
+            );
+        }
+        // Not an application ident, or not a top-level key: a new one.
+        for text in [
+            "ident: TBA123\nserver: [\n",
+            "server:\n  ident: TBA0000000000001\n  host: [\n",
+        ] {
+            let ident = salvage_config(text).ident.expect("generated");
+            assert_ne!(ident, "TBA0000000000001");
+            assert_ne!(ident, "TBA123");
+        }
     }
 
     #[test]

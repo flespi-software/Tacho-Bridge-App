@@ -358,10 +358,9 @@ mod tests {
 
     #[test]
     fn result_pushed_after_the_accepted_window_is_not_lost() {
-        // THE REGRESSION. The predicted first reply comes back at once and the result
-        // arrives unasked just over one idle window later — into the gap between two reads.
-        // That gap used to be a blind sleep followed by a buffer purge, so the result was
-        // destroyed, the next poll got a reply without it, and the whole operation failed.
+        // The predicted first reply comes back at once and the result arrives unasked just
+        // over one idle window later — into the gap between two reads. A sleep and a buffer
+        // purge there would destroy the result: the next poll gets a reply without it.
         let port = ScriptedPort::new(&[
             (CMD, &[(10, ACCEPTED), (150, RESULT)]),
             // a poll after the result no longer carries it
@@ -472,8 +471,8 @@ mod tests {
 
     #[test]
     fn partial_pushed_result_is_not_reported_as_success() {
-        // Timings scaled x3 from the original script: at 10 ms granularity the push was
-        // swallowed into the first window whenever the test thread was scheduled late.
+        // Coarse timings: at 10 ms granularity the push is swallowed into the first
+        // window whenever the test thread is scheduled late.
         let port = ScriptedPort::new(&[(
             CMD,
             &[

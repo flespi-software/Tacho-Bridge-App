@@ -205,17 +205,18 @@ import {
   matchesSearch,
   matchesStatus,
   newCardNumberError,
+  isGroupOpen,
+  parseOpenGroups,
   parseViewPrefs,
   nextViewSlot,
   viewSlot,
-  NOT_INSERTED_GROUP,
-  READERS_GROUP,
   SORTERS,
-  plural,
   type CardView,
   type SortKey,
   type StatusFilter,
 } from './cardBoard'
+import { plural } from './plural'
+import { readStored, writeStored } from './storage'
 import { notifySuccess, TOAST_SHORT } from '@/composables/notify'
 
 const props = defineProps<{
@@ -260,26 +261,10 @@ const now = ref(Date.now())
 const clock = setInterval(() => (now.value = Date.now()), 30_000)
 onUnmounted(() => clearInterval(clock))
 
-// Which groups are expanded is remembered across launches. Storage may be
-// unavailable (private mode, blocked site data), so every access is guarded
-// and the defaults apply without it.
+// Which groups are expanded is remembered across launches; without a storage
+// the defaults apply and a toggle lasts for this session.
 const OPEN_GROUPS_KEY = 'tba.cardBoard.openGroups'
-const openGroups = reactive<Record<string, boolean>>(loadOpenGroups())
-
-function loadOpenGroups(): Record<string, boolean> {
-  try {
-    const raw = localStorage.getItem(OPEN_GROUPS_KEY)
-    const parsed: unknown = raw ? JSON.parse(raw) : null
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return Object.fromEntries(
-        Object.entries(parsed).filter((kv): kv is [string, boolean] => typeof kv[1] === 'boolean'),
-      )
-    }
-  } catch {
-    // fall through to the defaults
-  }
-  return {}
-}
+const openGroups = reactive<Record<string, boolean>>(parseOpenGroups(readStored(OPEN_GROUPS_KEY)))
 
 function toggleGroup(id: string, open: boolean): void {
   // A filtered view shows every matching group open whatever was saved, so a
@@ -287,30 +272,16 @@ function toggleGroup(id: string, open: boolean): void {
   // and then comes back folded once the filter is cleared.
   if (narrowing.value) return
   openGroups[id] = open
-  try {
-    localStorage.setItem(OPEN_GROUPS_KEY, JSON.stringify(openGroups))
-  } catch {
-    // not persisted; the toggle still applies for this session
-  }
-}
-
-// Readers and racks start expanded, the not-inserted list collapsed — the
-// same as the old screen, where the card list was folded.
-function isGroupOpen(id: string): boolean {
-  return (
-    openGroups[id] ??
-    (id.startsWith(`${READERS_GROUP}:`) ? openGroups[READERS_GROUP] : undefined) ??
-    id !== NOT_INSERTED_GROUP
-  )
+  writeStored(OPEN_GROUPS_KEY, JSON.stringify(openGroups))
 }
 
 // The view is remembered separately for a normal and a stretched window, so
 // stretching the window switches to tiles and narrowing it brings the list
 // back; a view picked by hand is kept for that window width.
 const VIEW_PREFS_KEY = 'tba.cardBoard.view'
-const viewPrefs = reactive(loadViewPrefs())
+const viewPrefs = reactive(parseViewPrefs(readStored(VIEW_PREFS_KEY)))
 // The window width is read straight from resize events rather than through
-// $q.screen, whose debounce switched the view late, after the drag had already
+// $q.screen, whose debounce switches the view late, after the drag has already
 // moved on. No requestAnimationFrame either: WebKit pauses it for a window that
 // is not on screen while still delivering resize events.
 const viewSlotNow = ref(viewSlot(window.innerWidth))
@@ -322,21 +293,9 @@ onUnmounted(() => window.removeEventListener('resize', onWindowResize))
 
 const cardView = computed(() => viewPrefs[viewSlotNow.value])
 
-function loadViewPrefs() {
-  try {
-    return parseViewPrefs(localStorage.getItem(VIEW_PREFS_KEY))
-  } catch {
-    return parseViewPrefs(null)
-  }
-}
-
 function pickView(view: CardView): void {
   viewPrefs[viewSlotNow.value] = view
-  try {
-    localStorage.setItem(VIEW_PREFS_KEY, JSON.stringify(viewPrefs))
-  } catch {
-    // not persisted; the choice still applies for this session
-  }
+  writeStored(VIEW_PREFS_KEY, JSON.stringify(viewPrefs))
 }
 
 const groups = computed(() => buildGroups(props.readers, props.racks, props.cards))
@@ -404,7 +363,7 @@ const views = computed(() => {
       visible: shown.has(group.id) && (!narrowing.value || rows.length > 0),
       // A filtered view opens every matching group, or the matches would be
       // hidden behind a fold the user never opened.
-      open: narrowing.value || isGroupOpen(group.id),
+      open: narrowing.value || isGroupOpen(openGroups, group.id),
       limit: showAll[group.id] ? rows.length : ROW_LIMITS[cardView.value][narrowing.value ? 1 : 0],
     }
   })
@@ -455,9 +414,13 @@ async function saveNewCard(): Promise<void> {
   const number = addNumber.value.trim()
   if (adding.value || newCardNumberError(number, props.cards)) return
   adding.value = true
-  // Only the form-owned fields; the backend keeps the rest.
-  const saved = await props.save(number, { name: addName.value.trim(), iccid: addIccid.value })
-  adding.value = false
+  let saved: boolean
+  try {
+    // Only the form-owned fields; the backend keeps the rest.
+    saved = await props.save(number, { name: addName.value.trim(), iccid: addIccid.value })
+  } finally {
+    adding.value = false
+  }
   if (!saved) return
   addOpen.value = false
   notifySuccess(`Card ${number} saved`, TOAST_SHORT)

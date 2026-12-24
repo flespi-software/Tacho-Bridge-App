@@ -741,4 +741,21 @@ mod tests {
             "retries must give up within a day, got {total_wait}s"
         );
     }
+
+    #[test]
+    fn an_install_refusal_carries_its_kind_and_message_to_the_frontend() {
+        let refusal = |e: InstallError| serde_json::to_value(InstallRefusal::from(e)).unwrap();
+        assert_eq!(
+            refusal(InstallError::Postponed("card busy".to_string())),
+            serde_json::json!({"kind": "postponed", "message": "card busy"})
+        );
+        assert_eq!(
+            refusal(InstallError::Failed("bad signature".to_string())),
+            serde_json::json!({"kind": "failed", "message": "bad signature"})
+        );
+        assert_eq!(
+            refusal(InstallError::Withdrawn("nothing parked".to_string())),
+            serde_json::json!({"kind": "withdrawn", "message": "nothing parked"})
+        );
+    }
 }

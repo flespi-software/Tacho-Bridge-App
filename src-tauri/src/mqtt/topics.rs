@@ -323,4 +323,61 @@ mod tests {
             Some("DEADBEEF")
         );
     }
+
+    #[test]
+    fn unserved_retry_doubles_from_a_minute_up_to_the_cap() {
+        // no refusal counted yet reads as the first one
+        assert_eq!(unserved_retry_secs(0), 60);
+        assert_eq!(unserved_retry_secs(1), 60);
+        assert_eq!(unserved_retry_secs(2), 120);
+        assert_eq!(unserved_retry_secs(3), 240);
+        assert_eq!(unserved_retry_secs(4), 300);
+        assert_eq!(unserved_retry_secs(u32::MAX), 300);
+    }
+
+    #[test]
+    fn card_status_is_served_only_on_an_explicit_confirmation() {
+        assert_eq!(card_status(br#"{"served":true}"#), None);
+        // a reason next to a confirmation is not a refusal
+        assert_eq!(card_status(br#"{"served":true,"reason":"ignored"}"#), None);
+        // anything but the boolean `true` is a refusal
+        assert_eq!(
+            card_status(br#"{"served":"true"}"#).as_deref(),
+            Some("not_served")
+        );
+        assert_eq!(
+            card_status(br#"{"served":1}"#).as_deref(),
+            Some("not_served")
+        );
+        assert_eq!(card_status(b"{}").as_deref(), Some("not_served"));
+    }
+
+    #[test]
+    fn card_status_reports_the_reason_of_a_refusal() {
+        assert_eq!(
+            card_status(br#"{"served":false,"reason":"not_registered"}"#).as_deref(),
+            Some("not_registered")
+        );
+        // no reason, an empty one, one that is not text
+        assert_eq!(
+            card_status(br#"{"served":false}"#).as_deref(),
+            Some("not_served")
+        );
+        assert_eq!(
+            card_status(br#"{"served":false,"reason":""}"#).as_deref(),
+            Some("not_served")
+        );
+        assert_eq!(
+            card_status(br#"{"served":false,"reason":5}"#).as_deref(),
+            Some("not_served")
+        );
+    }
+
+    #[test]
+    fn card_status_that_cannot_be_read_is_a_refusal() {
+        assert_eq!(card_status(b"not json").as_deref(), Some("not_served"));
+        assert_eq!(card_status(b"").as_deref(), Some("not_served"));
+        assert_eq!(card_status(b"[true]").as_deref(), Some("not_served"));
+        assert_eq!(card_status(b"null").as_deref(), Some("not_served"));
+    }
 }

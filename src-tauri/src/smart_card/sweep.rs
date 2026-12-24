@@ -575,6 +575,7 @@ pub(super) async fn evict_vanished_readers(present: &[String]) {
             reader
         );
         lock(&UNSERVED_PROBES).remove(&reader);
+        lock(&FAILED_PROBES).remove(&reader);
         card_emit_event(
             "global-cards-sync",
             String::new(),
@@ -635,5 +636,18 @@ mod tests {
         assert!(lock(&REPORTED_READERS).contains(reader));
         note_reported_reader(reader, &format!("{:?}", PcscState::UNKNOWN));
         assert!(!lock(&REPORTED_READERS).contains(reader));
+    }
+
+    #[test]
+    fn virtual_readers_are_told_by_their_name_in_any_case() {
+        let is_virtual = |name: &str| {
+            let name = std::ffi::CString::new(name).unwrap();
+            is_virtual_reader(&name)
+        };
+        assert!(is_virtual("Microsoft UICC ISO Reader 0"));
+        assert!(is_virtual("Some VIRTUAL Smart Card Reader"));
+        assert!(is_virtual("Remote Desktop reader 1"));
+        assert!(!is_virtual("Test USB CCID Reader 00 00"));
+        assert!(!is_virtual(""));
     }
 }

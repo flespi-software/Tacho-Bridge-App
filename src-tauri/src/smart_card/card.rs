@@ -100,8 +100,8 @@ impl ApduError {
     }
 }
 
-/// The PCSC handle shared by a `ManagedCard`, its clones, and the blocking
-/// closures running PC/SC calls on it.
+/// The PCSC handle shared by a `ManagedCard` and the blocking closures
+/// running PC/SC calls on it.
 struct CardCell {
     /// `None` only between disconnecting a handle and connecting its
     /// replacement (see `replace_handle`), or when that reconnect failed: a
@@ -333,10 +333,8 @@ impl ManagedCard {
     }
 
     /// Switches the card to another T protocol: reconnects the underlying PCSC
-    /// card with it and remembers it for future reconnects/recreates. `protocol`
-    /// is a plain copied field, so clones keep the old value - valid call sites
-    /// are before the ManagedCard is cloned into the task pool, and inside the
-    /// card's own MQTT task, which is the sole clone touching the card afterwards.
+    /// card with it and remembers it for future reconnects/recreates. Called
+    /// before the card is handed to its session, and by the session itself.
     pub async fn switch_protocol(&mut self, protocol: Protocols) {
         if protocol == self.protocol {
             return;
@@ -402,7 +400,7 @@ impl ManagedCard {
     /// Closes the handle without resetting the card. pcsc's `Drop` resets it,
     /// which wipes the state another handle to the same card relies on — a
     /// live session's, when this one was only a probe, or another
-    /// application's. Only for a handle that has not been cloned.
+    /// application's.
     ///
     /// When an operation that outlived its timeout still holds the handle, it
     /// cannot be closed now: it is marked instead, and closed with LeaveCard
@@ -544,8 +542,7 @@ impl ManagedCard {
     /// genuine `6F00`. `Err` means the exchange failed at the transport level
     /// and no card reply exists: the caller substitutes `SW_TECHNICAL_PROBLEM`
     /// on the wire and must keep that reply out of the idempotency cache so the
-    /// server's retry reaches the card again (same rule the rack path applies
-    /// via `SerialExchange::is_ok()`).
+    /// server's retry reaches the card again.
     pub async fn send_apdu(&self, apdu_hex: &str, client_id: &str) -> Result<String, ApduError> {
         log::trace!("{} Sending APDU command: {}", client_id, apdu_hex);
 
@@ -841,5 +838,31 @@ mod tests {
         assert!(!is_busy(&other));
         let plain: DynError = "no card handle".into();
         assert!(!is_busy(&plain));
+    }
+
+    #[test]
+    fn a_busy_card_is_not_retried() {
+        // not sent, but a recreate would queue behind the stuck operation
+        assert!(!ApduError::Busy.is_retriable());
+    }
+
+    #[test]
+    fn apdu_errors_name_what_failed() {
+        assert_eq!(
+            ApduError::BadRequest("odd length".to_string()).to_string(),
+            "APDU decode error: odd length"
+        );
+        assert_eq!(
+            ApduError::TaskDied("cancelled".to_string()).to_string(),
+            "APDU transmit task died: cancelled"
+        );
+        assert_eq!(
+            ApduError::RecreateFailed("no reader".to_string()).to_string(),
+            "card handle recreate failed: no reader"
+        );
+        assert_eq!(
+            ApduError::Busy.to_string(),
+            "previous card operation still in progress"
+        );
     }
 }

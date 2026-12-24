@@ -77,6 +77,7 @@ import {
   type CardsSyncStatus,
   type GlobalConfigServerPayload,
 } from '@/components/models'
+import { themeToDark } from '@/components/serverSettings'
 import { invoke } from '@tauri-apps/api/core'
 import ServerConfigDialog from '@/components/ServerConfigDialog.vue'
 import CredentialsPromptDialog from '@/components/CredentialsPromptDialog.vue'
@@ -150,7 +151,7 @@ function handleGlobalConfigServer(raw: unknown): void {
   const payload = raw
   serverConfig.value = payload
   const theme = parseThemeMode(payload.dark_theme)
-  if (theme) $q.dark.set(theme === 'Auto' ? 'auto' : theme === 'Dark')
+  if (theme) $q.dark.set(themeToDark(theme))
   serverHost.value = payload.host ?? ''
   serverIdent.value = payload.ident ?? ''
   showNoServerPrompt(serverHost.value.trim() === '')

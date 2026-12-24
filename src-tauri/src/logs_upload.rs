@@ -531,4 +531,83 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("too big"));
     }
+
+    #[test]
+    fn first_entry_timestamp_is_that_of_the_first_timestamped_line() {
+        let log = "orphan continuation\n\
+                   2026-07-02 10:00:00.000 INFO  [a] entry\n\
+                   2026-07-03 10:00:00.000 INFO  [a] later entry\n";
+        assert_eq!(
+            first_entry_timestamp(Cursor::new(log)).unwrap(),
+            Some(ts("2026-07-02 10:00:00.000"))
+        );
+        // a bare timestamp with no line end is still an entry
+        assert_eq!(
+            first_entry_timestamp(Cursor::new("2026-07-02 10:00:00.000")).unwrap(),
+            Some(ts("2026-07-02 10:00:00.000"))
+        );
+    }
+
+    #[test]
+    fn first_entry_timestamp_is_none_without_a_timestamped_line() {
+        assert_eq!(first_entry_timestamp(Cursor::new("")).unwrap(), None);
+        let log = "orphan continuation\n  another one\n2026-07-02 10:00\n";
+        assert_eq!(first_entry_timestamp(Cursor::new(log)).unwrap(), None);
+    }
+
+    #[test]
+    fn first_entry_timestamp_survives_a_torn_utf8_sequence() {
+        let mut input = b"torn \xD0\n".to_vec();
+        input.extend_from_slice(b"2026-07-08 12:00:00.000 INFO  [a] entry\r\n");
+        assert_eq!(
+            first_entry_timestamp(Cursor::new(input)).unwrap(),
+            Some(ts("2026-07-08 12:00:00.000"))
+        );
+    }
+
+    #[test]
+    fn filter_keeps_everything_after_the_first_entry_of_the_slice() {
+        // a clock stepped back must not drop the lines that follow it
+        let log = "2026-07-01 10:00:00.000 INFO  [a] before the slice\n\
+                   2026-07-02 00:00:00.000 INFO  [a] at the cutoff\n\
+                   2026-07-01 23:00:00.000 INFO  [a] clock stepped back\n";
+        let mut out = Vec::new();
+        filter_log_lines(Cursor::new(log), ts("2026-07-02 00:00:00.000"), &mut out, 0).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(!out.contains("before the slice"));
+        assert!(out.contains("at the cutoff"));
+        assert!(out.contains("clock stepped back"));
+    }
+
+    #[test]
+    fn filter_writes_nothing_when_no_entry_reaches_the_cutoff() {
+        let log = "2026-07-01 10:00:00.000 INFO  [a] old entry\n  its continuation\n";
+        let mut out: Vec<u8> = Vec::new();
+        let written =
+            filter_log_lines(Cursor::new(log), ts("2026-07-02 00:00:00.000"), &mut out, 0).unwrap();
+        assert_eq!(written, 0);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn next_lossy_line_strips_the_line_end_only() {
+        let mut reader = Cursor::new("one\r\n\ntwo");
+        let mut buf = Vec::new();
+        let mut next = || next_lossy_line(&mut reader, &mut buf).unwrap();
+        assert_eq!(next().as_deref(), Some("one"));
+        assert_eq!(next().as_deref(), Some(""));
+        // the last line has no terminator
+        assert_eq!(next().as_deref(), Some("two"));
+        assert_eq!(next(), None);
+    }
+
+    #[test]
+    fn period_days_accepts_whole_days_up_to_a_year() {
+        assert_eq!(period_days("365d"), Some(365));
+        assert_eq!(period_days("-1d"), None);
+        assert_eq!(period_days("d"), None);
+        assert_eq!(period_days("1.5d"), None);
+        assert_eq!(period_days("7D"), None);
+        assert_eq!(period_days("7"), None);
+    }
 }

@@ -545,4 +545,16 @@ mod tests {
         assert_eq!(report["slot"], 7);
         assert_eq!(report["rack"], "SC1799");
     }
+
+    #[test]
+    fn link_report_tells_the_server_what_this_side_supports() {
+        // A rack id no test starts a local engine under.
+        let report: serde_json::Value =
+            serde_json::from_str(&link_report(A, 7, "TESTNOENGINE")).unwrap();
+        assert_eq!(report["serial_transactions"], true);
+        assert_eq!(report["status"], true);
+        assert_eq!(report["local_ops"], false);
+        // with `iccid`, `slot` and `rack` these are the whole report
+        assert_eq!(report.as_object().map(|fields| fields.len()), Some(6));
+    }
 }

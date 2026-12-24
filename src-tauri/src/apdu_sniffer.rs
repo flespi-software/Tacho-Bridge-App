@@ -1082,4 +1082,167 @@ mod tests {
             Some("Иван".to_string())
         );
     }
+
+    #[test]
+    fn a_failed_plain_select_keeps_the_tracked_file() {
+        let _serial = state_test();
+        let client = "plain-select-failed";
+        forget(client);
+        sniff(client, "00A4020C020520", "9000");
+        // 6A82, file not found: the selection of the card did not change
+        sniff(client, "00A4020C020501", "6A82");
+        assert_eq!(
+            states().get(client).and_then(|s| s.last_selected_ef),
+            Some(0x0520)
+        );
+        // the same for a failed SELECT by AID
+        sniff(client, "00A4040C06FF544143484F", "6A82");
+        assert_eq!(
+            states().get(client).and_then(|s| s.last_selected_ef),
+            Some(0x0520)
+        );
+        forget(client);
+    }
+
+    #[test]
+    fn a_successful_select_by_aid_clears_the_tracked_file() {
+        let _serial = state_test();
+        let client = "plain-select-by-aid";
+        forget(client);
+        sniff(client, "00A4020C020520", "9000");
+        // another file is current now, one the sniffer does not track
+        sniff(client, "00A4040C06FF544143484F", "9000");
+        assert_eq!(states().get(client).and_then(|s| s.last_selected_ef), None);
+        assert!(states().contains_key(client));
+        forget(client);
+    }
+
+    #[test]
+    fn a_read_by_short_ef_identifier_clears_the_tracked_file() {
+        let _serial = state_test();
+        let client = "plain-read-short-ef";
+        forget(client);
+        sniff(client, "00A4020C020520", "9000");
+        // a read from another offset leaves the selection alone
+        sniff(client, "00B0004602", "AABB9000");
+        assert_eq!(
+            states().get(client).and_then(|s| s.last_selected_ef),
+            Some(0x0520)
+        );
+        // P1 with bit 8 set names another EF: that one is current now
+        sniff(client, "00B0820002", "AABB9000");
+        assert_eq!(states().get(client).and_then(|s| s.last_selected_ef), None);
+        forget(client);
+    }
+
+    #[test]
+    fn a_sm_select_answered_at_once_follows_its_do99_status() {
+        let _serial = state_test();
+        let client = "sm-select";
+        forget(client);
+        // SM SELECT 0520 the card processed: DO'99 9000 under the outer 9000
+        sniff(
+            client,
+            "0CA4020C0D810205208E08112233445566778800",
+            "990290008E0811223344556677889000",
+        );
+        assert_eq!(
+            states().get(client).and_then(|s| s.last_selected_ef),
+            Some(0x0520)
+        );
+        // SM SELECT 0501 refused in DO'99: the outer 9000 covers the wrapping only
+        sniff(
+            client,
+            "0CA4020C0D810205018E08112233445566778800",
+            "99026A828E0811223344556677889000",
+        );
+        assert_eq!(
+            states().get(client).and_then(|s| s.last_selected_ef),
+            Some(0x0520)
+        );
+        forget(client);
+    }
+
+    #[test]
+    fn commands_of_no_interest_create_no_state() {
+        let _serial = state_test();
+        let client = "no-state";
+        forget(client);
+        // GET CHALLENGE, and a read with no file selected
+        sniff(client, "0084000008", "11223344556677889000");
+        sniff(client, "00B0000002", "AABB9000");
+        // too short, and input that is not hex on either side
+        sniff(client, "00", "9000");
+        sniff(client, "not hex", "9000");
+        sniff(client, "00A4020C020520", "not hex");
+        assert!(states().get(client).is_none());
+    }
+
+    #[test]
+    fn a_pending_response_that_grows_too_big_is_dropped() {
+        let _serial = state_test();
+        let client = "t0-oversized";
+        forget(client);
+        sniff(client, "00A4020C020520", "9000");
+        sniff(client, "0CB000000D9701418E08112233445566778800", "6150");
+        // one chunk past the limit, with more of it announced
+        let chunk = format!("{}6100", "AA".repeat(PENDING_DATA_MAX + 1));
+        sniff(client, "00C0000000", &chunk);
+        {
+            let states = states();
+            let state = states.get(client).expect("state");
+            assert!(state.pending.is_none());
+            assert!(state.pending_data.is_empty());
+            // a read that was given up leaves the selection alone
+            assert_eq!(state.last_selected_ef, Some(0x0520));
+        }
+        forget(client);
+    }
+
+    #[test]
+    fn select_succeeded_needs_9000_and_no_failure_in_do99() {
+        assert!(select_succeeded(&[0x90, 0x00], false));
+        assert!(!select_succeeded(&[0x6A, 0x82], false));
+        assert!(!select_succeeded(&[], false));
+        // under SM a missing DO'99 is no failure, one other than 9000 is
+        assert!(select_succeeded(&[0x90, 0x00], true));
+        let refused = hex::decode("99026A828E0811223344556677889000").unwrap();
+        assert!(!select_succeeded(&refused, true));
+        // the same bytes without SM: only the trailing status counts
+        assert!(select_succeeded(&refused, false));
+    }
+
+    #[test]
+    fn select_ef_fid_ignores_other_select_forms() {
+        // by AID (P1 = 04)
+        let by_aid = hex::decode("00A4040C06FF544143484F").unwrap();
+        assert_eq!(select_ef_fid(&by_aid), None);
+        // too short to carry a FID
+        assert_eq!(select_ef_fid(&[0x00, 0xA4, 0x02, 0x0C]), None);
+        // SM form whose data is not a DO'81 of two bytes
+        let not_do81 = [0x0C, 0xA4, 0x02, 0x0C, 0x05, 0x87, 0x02, 0x05, 0x20, 0x00];
+        assert_eq!(select_ef_fid(&not_do81), None);
+    }
+
+    #[test]
+    fn time_real_formats_unix_seconds() {
+        assert_eq!(time_real(&[0, 0, 0]), "<invalid>");
+        assert_eq!(time_real(&[0, 0, 0, 0]), "<unset>");
+        // 0x6553F100 = 1700000000
+        assert_eq!(
+            time_real(&[0x65, 0x53, 0xF1, 0x00]),
+            "2023-11-14 22:13:20 UTC (ts=1700000000)"
+        );
+    }
+
+    #[test]
+    fn name_and_ia5_fields_are_trimmed_for_the_log() {
+        assert_eq!(ia5(b"AB12\xFF\xFF\x00  "), "AB12");
+        assert_eq!(name_str(&[]), "");
+        assert_eq!(name_str(&[1, b'A', b'B', 0xFF, 0xFF]), "[cp=1] \"AB\"");
+        // a code page outside ISO 8859 is read as UTF-8, lossily
+        assert_eq!(decode_name(0, b"plain"), "plain");
+        assert_eq!(decode_name(12, &[b'a', 0xFF]), "a\u{FFFD}");
+        assert_eq!(extract_name(&[]), None);
+    }
 }

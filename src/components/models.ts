@@ -1,9 +1,9 @@
-// Interfaces
+// Payloads of the backend events and commands, with their runtime guards.
+
 export interface SmartCard {
   name?: string
   iccid?: string
   expire?: number | null
-  t_protocol?: string | null
   card_type?: number | null
   structure_version?: [number, number] | null
   company_name?: string | null
@@ -18,10 +18,21 @@ export interface Reader {
   card_number: string
   online?: boolean | undefined
   authentication?: boolean | undefined
-  // Why the server does not serve the card although its session is up:
-  // 'not_registered', 'wrong_device_type'. Unset when it does.
+  // Why the server does not serve the card although its session is up: an
+  // UNSERVED code. Unset when it does.
   problem?: string | undefined
 }
+
+/**
+ * Reason codes of `problem`: why the server does not serve a card whose
+ * session is up. The server may send a code that is not listed here.
+ */
+export const UNSERVED = {
+  /** The answer of the server is still awaited. */
+  unconfirmed: 'unconfirmed',
+  notRegistered: 'not_registered',
+  wrongDeviceType: 'wrong_device_type',
+} as const
 
 // One card held in a rack slot, as reported by the server's rack discovery.
 // card_number/name are null when the card's ICCID is not in the local config —
@@ -37,29 +48,41 @@ export interface RackCard {
   // Both absent for a card the rack reports but TBA does not serve.
   online?: boolean | null
   authentication?: boolean | null
-  // Why the server does not serve the card although its session is up:
-  // 'unconfirmed', 'not_registered', 'wrong_device_type'. Unset once confirmed.
+  // Why the server does not serve the card although its session is up: an
+  // UNSERVED code. Unset once confirmed.
   problem?: string | null
 }
 
+/**
+ * The classes of the slot table of a rack:
+ *   free       - working empty reader: a card can go here
+ *   faulty     - empty reader that does not answer the rack
+ *   card       - a card the server has not identified (yet), or a busy one
+ *   discovered - identified card, handed over in the card set
+ *   error      - card in error: the rack reports it failed, or its discovery did
+ *   absent     - addressing gap between DIP-set blocks, not a slot
+ */
+export const SLOT_CLASSES = ['free', 'faulty', 'card', 'discovered', 'error', 'absent'] as const
+
 // Slot table of a rack, as the backend classes the rack's status polls:
 // every address of the reader chain is in exactly one list. Slot numbers.
-export interface RackSlotStates {
-  free: number[] // working empty reader: a card can go here
-  faulty: number[] // empty reader that does not answer the rack
-  card: number[] // a card the server has not identified (yet), or a busy one
-  discovered: number[] // identified card, handed over in the card set
-  error: number[] // card in error: the rack reports it failed, or its discovery did
-  absent: number[] // addressing gap between DIP-set blocks, not a slot
-}
+export type RackSlotStates = Record<(typeof SLOT_CLASSES)[number], number[]>
 
-// Why a slot is in error: 'rack_error' when the rack itself reports the card
-// in error, otherwise the reason its identification failed ('unexpected_reply',
-// 'no_reply', ...).
+// Why a slot is in error: SLOT_FAULT.rackError when the rack itself reports
+// the card in error, otherwise the reason its identification failed.
 export interface RackSlotError {
   slot: number
   reason: string
 }
+
+/** Reason codes of a slot in error; the backend may send a code that is not listed here. */
+export const SLOT_FAULT = {
+  rackError: 'rack_error',
+  unexpectedReply: 'unexpected_reply',
+  noReply: 'no_reply',
+  serialQueueTimeout: 'serial_queue_timeout',
+  truncated: 'truncated',
+} as const
 
 export interface RackSlots {
   hi: number // highest address that answered: the end of the reader chain
@@ -67,7 +90,7 @@ export interface RackSlots {
   occupied: number // readers holding a card, in any state
   free: number // total - occupied: working and faulty empty readers alike
   states: RackSlotStates
-  errors?: RackSlotError[] // one per slot of states.error; absent on older backends
+  errors: RackSlotError[] // one per slot of states.error
 }
 
 // State of one connected card rack. The backend pushes the full rack list as
@@ -80,14 +103,10 @@ export interface RackState {
   connected: boolean
   name: string
   serial?: string | null
-  manufacturer?: string | null
-  product?: string | null
-  vid?: number | null
-  pid?: number | null
   cards: RackCard[]
-  // True once the server has finished enumerating the rack. Absent on older
-  // backends, where the UI falls back to its silence timeout.
-  scan_complete?: boolean
+  // True once the rack has been enumerated: the first card set of the server
+  // arrived, or the first local walk over the slots ended.
+  scan_complete: boolean
   // The slot table of the rack; absent or null until its first status poll
   // (or for a rack the server drives itself), then no slot view.
   slots?: RackSlots | null
@@ -242,14 +261,19 @@ export function parseThemeMode(value: string | undefined): ThemeMode | null {
   return value === 'Auto' || value === 'Light' || value === 'Dark' ? value : null
 }
 
-const SLOT_CLASSES = ['free', 'faulty', 'card', 'discovered', 'error', 'absent'] as const
+function isRackSlotError(raw: unknown): raw is RackSlotError {
+  if (!raw || typeof raw !== 'object') return false
+  const p = raw as Record<string, unknown>
+  return typeof p.slot === 'number' && typeof p.reason === 'string'
+}
 
 /**
  * Runtime guard for the slot table of a rack: counters are numbers, every
- * class list is a list of numbers. A malformed table fails the whole rack
- * payload closed, like any other shape mismatch.
+ * class list is a list of numbers, every error names its slot and reason.
+ * A malformed table fails the whole rack payload closed, like any other
+ * shape mismatch.
  */
-export function isRackSlotsPayload(raw: unknown): boolean {
+export function isRackSlotsPayload(raw: unknown): raw is RackSlots {
   if (!raw || typeof raw !== 'object') return false
   const p = raw as Record<string, unknown>
   const states = p.states as Record<string, unknown> | undefined
@@ -260,7 +284,8 @@ export function isRackSlotsPayload(raw: unknown): boolean {
     SLOT_CLASSES.every(
       (k) => Array.isArray(states[k]) && states[k].every((n) => typeof n === 'number'),
     ) &&
-    (p.errors === undefined || Array.isArray(p.errors))
+    Array.isArray(p.errors) &&
+    p.errors.every(isRackSlotError)
   )
 }
 
@@ -288,6 +313,7 @@ export function isRackStatePayload(raw: unknown): raw is RackState {
     typeof p.id === 'string' &&
     typeof p.connected === 'boolean' &&
     typeof p.name === 'string' &&
+    typeof p.scan_complete === 'boolean' &&
     Array.isArray(p.cards) &&
     p.cards.every(isRackCardPayload) &&
     (p.slots === undefined || p.slots === null || isRackSlotsPayload(p.slots))
@@ -313,7 +339,9 @@ export function isCardConfigPayload(raw: unknown): raw is CardConfigPayload {
   return (
     typeof p.card_number === 'string' &&
     p.card_number.length > 0 &&
-    (p.content === undefined || p.content === null || typeof p.content === 'object')
+    (p.content === undefined ||
+      p.content === null ||
+      (typeof p.content === 'object' && !Array.isArray(p.content)))
   )
 }
 

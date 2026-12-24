@@ -167,7 +167,7 @@ export function useBackendNotifications({
         persistent: true,
         ok: { label: 'Quit', color: 'primary', flat: true },
       }).onOk(() => {
-        void invoke('quit_app')
+        invoke('quit_app').catch((error: unknown) => console.error('quit_app failed:', error))
       })
     },
 

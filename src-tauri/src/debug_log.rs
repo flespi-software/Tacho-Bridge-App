@@ -321,4 +321,19 @@ mod tests {
         assert_eq!(status["until"], 42);
         window().until = None;
     }
+
+    #[test]
+    fn frame_digest_of_malformed_hex_is_a_dash() {
+        // an odd number of digits, and digits with a separator
+        assert_eq!(frame_digest("ABC"), "-");
+        assert_eq!(frame_digest("AB CD"), "-");
+    }
+
+    #[test]
+    fn the_named_status_is_the_reply_of_the_command() {
+        let status = status_json_named();
+        assert_eq!(status["name"], "debug_log");
+        assert!(status["enabled"].is_boolean());
+        assert!(status["until"].is_u64());
+    }
 }

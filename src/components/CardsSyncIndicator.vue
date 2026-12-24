@@ -81,6 +81,7 @@
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { APP_LINK } from '@/composables/useTauriListeners'
 import type { CardsSyncChange, CardsSyncStatus } from './models'
+import { changesSummary, isSyncBusy, syncView } from './cardsSync'
 
 defineOptions({ name: 'CardsSyncIndicator' })
 
@@ -114,80 +115,11 @@ let waitTimer: ReturnType<typeof setTimeout> | null = null
 let revealTimer: ReturnType<typeof setInterval> | null = null
 
 const changes = computed(() => (props.status?.state === 'taken' ? props.status.changes : []))
-const busy = computed(
-  () =>
-    (props.status?.state === 'checking' || props.status?.state === 'switching') && !gaveUp.value,
-)
-
-/** "3 added, 1 removed": what the taken copy changed, by kind. */
-const changesText = computed(() =>
-  (['added', 'updated', 'removed'] as const)
-    .map((kind) => ({ kind, count: changes.value.filter((card) => card.change === kind).length }))
-    .filter(({ count }) => count > 0)
-    .map(({ kind, count }) => `${count} ${kind}`)
-    .join(', '),
-)
-
-function cardsText(count: number): string {
-  return `${count} card${count === 1 ? '' : 's'}`
-}
+const busy = computed(() => isSyncBusy(props.status, gaveUp.value))
+const changesText = computed(() => changesSummary(changes.value))
 
 /** How the current status looks; null hides the indicator. */
-const view = computed(() => {
-  const status = props.status
-  if (!status) return null
-  switch (status.state) {
-    case 'checking':
-    case 'switching':
-      if (gaveUp.value) return null
-      return {
-        icon: 'mdi-sync',
-        tone: 'busy',
-        title: 'Synchronizing the card list with the server…',
-        detail: '',
-      }
-    case 'in_sync':
-      return {
-        icon: 'mdi-cloud-check-outline',
-        tone: 'ok',
-        title: 'Card list is synchronized',
-        detail: `The server keeps the same list: ${cardsText(status.cards)}.`,
-      }
-    case 'taken':
-      return {
-        icon: 'mdi-cloud-download-outline',
-        tone: 'ok',
-        title: 'Card list received from the server',
-        detail:
-          status.changes.length > 0
-            ? `${cardsText(status.cards)}: ${changesText.value}.`
-            : `${cardsText(status.cards)}, nothing changed.`,
-      }
-    case 'sent':
-      return {
-        icon: 'mdi-cloud-upload-outline',
-        tone: 'ok',
-        title: 'Card list sent to the server',
-        detail: `From this application to the server ${props.host}: ${cardsText(status.cards)}.`,
-      }
-    case 'conflict':
-      return {
-        icon: 'mdi-sync-alert',
-        tone: 'warn',
-        title: 'Card list differs from the server',
-        detail: 'The local list stays in use until you choose which one to keep.',
-      }
-    case 'failed':
-      return {
-        icon: 'mdi-cloud-alert-outline',
-        tone: 'warn',
-        title: 'Card list is not synchronized',
-        detail: status.message,
-      }
-    default:
-      return null
-  }
-})
+const view = computed(() => syncView(props.status, props.host, gaveUp.value))
 
 function stopTimers(): void {
   if (checkingTimer) clearTimeout(checkingTimer)

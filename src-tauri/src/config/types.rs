@@ -584,4 +584,170 @@ cards:
         assert_eq!(card.iccid, "1122334455667788");
         assert_eq!(card.name, None);
     }
+
+    #[test]
+    fn app_ident_format() {
+        assert!(is_valid_ident("TBA1234567890123"));
+        assert!(is_valid_ident("TBA0000000000000"));
+        assert!(is_valid_ident(&generate_ident()));
+        // the length, the prefix and its case, digits only after it
+        assert!(!is_valid_ident("TBA123456789012"));
+        assert!(!is_valid_ident("TBA12345678901234"));
+        assert!(!is_valid_ident("tba1234567890123"));
+        assert!(!is_valid_ident("ABC1234567890123"));
+        assert!(!is_valid_ident("TBA123456789012A"));
+        assert!(!is_valid_ident("TBA12345 7890123"));
+        assert!(!is_valid_ident(""));
+        // 16 bytes with a two-byte character among them
+        assert!(!is_valid_ident("TBA12345678901\u{e9}"));
+    }
+
+    #[test]
+    fn a_damaged_sync_section_reads_as_never_synchronized() {
+        for sync in [
+            "sync:",
+            "sync: broken",
+            "sync: 5",
+            "sync:\n  rev: many\n  hash: aa",
+            "sync:\n  rev: 5",
+        ] {
+            let yaml = format!("ident: TBA1234567890123\n{sync}\n");
+            let cfg: ConfigurationFile = serde_norway::from_str(&yaml).expect("lenient parse");
+            assert_eq!(cfg.sync, None, "{sync}");
+            // the rest of the file is read as usual
+            assert_eq!(cfg.ident.as_deref(), Some("TBA1234567890123"));
+        }
+    }
+
+    #[test]
+    fn a_sync_section_is_read_and_written_without_its_optional_keys() {
+        let yaml = "sync:\n  rev: 5\n  hash: aa\n";
+        let cfg: ConfigurationFile = serde_norway::from_str(yaml).expect("parse");
+        let state = cfg.sync.expect("sync state");
+        assert_eq!(
+            state,
+            SyncState {
+                rev: 5,
+                updated: 0,
+                hash: "aa".to_string(),
+                own_hash: None,
+                partial: false,
+            }
+        );
+        let written = serde_norway::to_string(&state).expect("ser");
+        assert!(!written.contains("own_hash"), "{written}");
+        assert!(!written.contains("partial"), "{written}");
+
+        let marked = SyncState {
+            own_hash: Some("bb".to_string()),
+            partial: true,
+            ..state
+        };
+        let written = serde_norway::to_string(&marked).expect("ser");
+        let back: SyncState = serde_norway::from_str(&written).expect("de");
+        assert_eq!(back, marked);
+    }
+
+    #[test]
+    fn server_config_debug_hides_the_credentials() {
+        let mut server = ServerConfig {
+            host: "mqtt.example.com:8883".to_string(),
+            tls: Some(true),
+            auth_enabled: Some(true),
+            username: Some("fake-user".to_string()),
+            password: Some("fake-password".to_string()),
+        };
+        let text = format!("{server:?}");
+        assert!(text.contains("mqtt.example.com:8883"), "{text}");
+        assert!(text.contains("username: Some(\"<redacted>\")"), "{text}");
+        assert!(text.contains("password: Some(\"<redacted>\")"), "{text}");
+        assert!(!text.contains("fake-user"), "{text}");
+        assert!(!text.contains("fake-password"), "{text}");
+
+        // inside a dump of the whole config too
+        let mut cfg = generate_default_config();
+        cfg.server = Some(server.clone());
+        let text = format!("{cfg:?}");
+        assert!(text.contains("mqtt.example.com:8883"), "{text}");
+        assert!(!text.contains("fake-user"), "{text}");
+        assert!(!text.contains("fake-password"), "{text}");
+
+        // absent credentials are shown as absent
+        server.username = None;
+        server.password = None;
+        let text = format!("{server:?}");
+        assert!(text.contains("username: None"), "{text}");
+        assert!(text.contains("password: None"), "{text}");
+    }
+
+    #[test]
+    fn split_host_to_parts_ignores_surrounding_whitespace() {
+        let expected: Result<(String, u16), String> = Ok(("mqtt.example.com".to_string(), 8883));
+        assert_eq!(split_host_to_parts("  mqtt.example.com:8883\n"), expected);
+        assert_eq!(split_host_to_parts("mqtt.example.com : 8883"), expected);
+        // nothing but whitespace is no host
+        assert!(split_host_to_parts("   ").is_err());
+        assert!(split_host_to_parts(" :8883").is_err());
+    }
+
+    #[test]
+    fn split_host_to_parts_accepts_the_whole_port_range_but_zero() {
+        assert_eq!(
+            split_host_to_parts("mqtt.example.com:1"),
+            Ok(("mqtt.example.com".to_string(), 1))
+        );
+        assert_eq!(
+            split_host_to_parts("mqtt.example.com:65535"),
+            Ok(("mqtt.example.com".to_string(), 65535))
+        );
+        assert!(split_host_to_parts("mqtt.example.com:65536").is_err());
+        assert!(split_host_to_parts("mqtt.example.com:-1").is_err());
+        assert!(split_host_to_parts("mqtt.example.com:8883/path").is_err());
+        assert!(split_host_to_parts("[2001:db8::1]:8883:1").is_err());
+    }
+
+    #[test]
+    fn split_host_to_parts_tells_a_bad_port_from_a_bad_format() {
+        let format = split_host_to_parts("mqtt.example.com").unwrap_err();
+        let port = split_host_to_parts("mqtt.example.com:65536").unwrap_err();
+        assert_ne!(format, port);
+        assert_eq!(split_host_to_parts(":8883").unwrap_err(), format);
+        assert_eq!(split_host_to_parts("a:b:8883").unwrap_err(), format);
+        // a port that is missing, zero or not a number
+        assert_eq!(split_host_to_parts("mqtt.example.com:").unwrap_err(), port);
+        assert_eq!(split_host_to_parts("mqtt.example.com:0").unwrap_err(), port);
+        assert_eq!(split_host_to_parts("mqtt.example.com:x").unwrap_err(), port);
+    }
+
+    #[test]
+    fn a_float_looking_card_field_is_dropped_alone() {
+        // all digits with an `E` inside: YAML reads a float, the typed text is lost
+        let yaml = r#"
+cards:
+  CARD000000000001:
+    iccid: 123456789012E123
+    name: Truck 7
+"#;
+        let cfg: ConfigurationFile = serde_norway::from_str(yaml).expect("lenient parse");
+        let card = &cfg.cards["CARD000000000001"];
+        assert_eq!(card.iccid, "");
+        assert_eq!(card.name.as_deref(), Some("Truck 7"));
+        // the frontend's JSON goes through the same rule
+        let card: CardConfig = serde_json::from_str(r#"{"iccid":1.5,"name":-5}"#).expect("json");
+        assert_eq!(card.iccid, "");
+        assert_eq!(card.name, None);
+        let card: CardConfig =
+            serde_json::from_str(r#"{"iccid":1122334455667788,"name":true}"#).expect("json");
+        assert_eq!(card.iccid, "1122334455667788");
+        assert_eq!(card.name, None);
+    }
+
+    #[test]
+    fn theme_labels_map_to_the_enum_and_unknown_ones_to_auto() {
+        assert!(matches!(dark_theme_from_label("Dark"), DarkTheme::Dark));
+        assert!(matches!(dark_theme_from_label("Light"), DarkTheme::Light));
+        assert!(matches!(dark_theme_from_label("Auto"), DarkTheme::Auto));
+        assert!(matches!(dark_theme_from_label("dark"), DarkTheme::Auto));
+        assert!(matches!(dark_theme_from_label(""), DarkTheme::Auto));
+    }
 }

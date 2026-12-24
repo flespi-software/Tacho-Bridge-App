@@ -8,7 +8,7 @@
       <p>Preparing to close Tacho Bridge safely.</p>
       <div v-if="state && state.slots > 0" class="app-shutdown__slots">
         <q-icon name="mdi-server-network" size="16px" />
-        {{ state.slots }} slot {{ state.slots === 1 ? 'indicator' : 'indicators' }}
+        {{ plural(state.slots, 'slot indicator') }}
       </div>
       <div class="app-shutdown__status">
         <span>{{ waiting ? 'Finishing up…' : phaseLabel }}</span>
@@ -35,6 +35,7 @@
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
+import { plural } from './plural'
 import { shutdownProgress, type ShutdownState } from './shutdownProgress'
 
 const props = defineProps<{ state: ShutdownState | null }>()
@@ -49,7 +50,7 @@ const phaseLabel = computed(() => {
 })
 const estimateLabel = computed(() => {
   const seconds = Math.max(1, Math.ceil((props.state?.estimated_ms ?? 0) / 1000))
-  return `Estimated time: about ${seconds} ${seconds === 1 ? 'second' : 'seconds'}`
+  return `Estimated time: about ${plural(seconds, 'second')}`
 })
 
 function clearTimer(): void {

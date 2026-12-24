@@ -782,4 +782,257 @@ mod tests {
             .event_slots(&frame(&[0xD2, 0x4B, 0xF0, 0xE7, 0x1A]))
             .is_empty());
     }
+
+    /// The rejection reason of the test profile with `from` replaced by `to`.
+    fn parse_error(from: &str, to: &str) -> String {
+        assert!(PROFILE.contains(from), "{from}");
+        Profile::parse(PROFILE.replace(from, to).as_bytes()).unwrap_err()
+    }
+
+    #[test]
+    fn malformed_profile_is_rejected_with_its_reason() {
+        assert!(Profile::parse(b"not json")
+            .unwrap_err()
+            .starts_with("bad_json"));
+        for (from, to, reason) in [
+            (r#""version": 1"#, r#""version": 2"#, "unsupported_version"),
+            (r#""check": "sum8""#, r#""check": "crc""#, "unknown_check"),
+            (r#""status": {"#, r#""state": {"#, "no_status"),
+            (r#""classes": {"#, r#""kinds": {"#, "no_classes"),
+            (r#""slot": {"#, r#""slots": {"#, "no_slot"),
+            (
+                r#""cmd": "d24b00a1c0""#,
+                r#""cmd": "d24b00a1c""#,
+                "bad_status_cmd",
+            ),
+            (r#""cmd": "d24b00a1c0""#, r#""cmd": """#, "bad_status_cmd"),
+            (r#""offset": 5"#, r#""offset": "5""#, "no_status_offset"),
+            (r#""length": 12"#, r#""length": -12"#, "no_status_length"),
+            (r#""len": 18"#, r#""len": null"#, "no_status_len"),
+            (r#""mask": "7F""#, r#""mask": "7F7F""#, "bad_status_mask"),
+            (r#""mask": "7F""#, r#""mask": "7""#, "bad_status_mask"),
+            (
+                r#""head": "D24B00A1""#,
+                r#""head": "D24B00A""#,
+                "bad_status_head",
+            ),
+            (r#""free": "1A""#, r#""free": "1""#, "bad_class free"),
+            (r#""error": "4E59""#, r#""error": "4E5""#, "bad_class error"),
+        ] {
+            assert_eq!(parse_error(from, to), reason, "{from} -> {to}");
+        }
+    }
+
+    #[test]
+    fn status_region_must_lie_inside_the_frame_and_the_slot_range() {
+        for (from, to) in [
+            (r#""length": 12"#, r#""length": 0"#),
+            (r#""length": 12"#, r#""length": 14"#),
+            (r#""offset": 5"#, r#""offset": 7"#),
+            (r#""offset": 5"#, r#""offset": 18446744073709551615"#),
+            (r#""len": 18"#, r#""len": 4097"#),
+            (
+                r#""len": 18, "offset": 5, "length": 12"#,
+                r#""len": 300, "offset": 5, "length": 241"#,
+            ),
+        ] {
+            assert_eq!(parse_error(from, to), "bad_status_region", "{from} -> {to}");
+        }
+        // the highest slot address of a rack is accepted
+        let widest = PROFILE.replace(
+            r#""len": 18, "offset": 5, "length": 12"#,
+            r#""len": 300, "offset": 5, "length": 240"#,
+        );
+        let widest = Profile::parse(widest.as_bytes()).unwrap();
+        assert_eq!(widest.status_length, 240);
+    }
+
+    #[test]
+    fn malformed_slot_templates_and_rules_are_rejected_with_their_reason() {
+        for (from, to, reason) in [
+            (
+                r#""empty": ["D24B{a}E71A{c}"]"#,
+                r#""empty": [5]"#,
+                "bad_template empty",
+            ),
+            (
+                r#""empty": ["D24B{a}E71A{c}"]"#,
+                r#""empty": ["D24B{a}E71{c}"]"#,
+                "bad_template empty",
+            ),
+            (
+                r#""probe": {"cmd": "D24B{a}B1{c}""#,
+                r#""probe": {"cmd": "D24B{a}B{c}""#,
+                "bad_template cmd",
+            ),
+            (
+                r#""served": "D24B{a}B5{c}""#,
+                r#""served": "D24B{a}B{c}""#,
+                "bad_template served",
+            ),
+            // the checksum placeholder is the last thing of a template
+            (
+                r#""off": "D24B{a}B7{c}""#,
+                r#""off": "D24B{a}B7{c}00""#,
+                "bad_template off",
+            ),
+            (
+                r#""poll": {"cmd": "D24B{a}B1{c}", "#,
+                r#""poll": {"#,
+                "no_poll_cmd",
+            ),
+            (r#""while": "D24B{a}E7A7{c}", "#, "", "no_poll_while"),
+            (
+                r#""while": "D24B{a}E7A7{c}""#,
+                r#""while": "D24B{a}E7A{c}""#,
+                "bad_template while",
+            ),
+            (r#"{"cmd": "D24B{a}B9{c}", "#, "{", "no_step_cmd"),
+            (
+                r#""ok": {"head": "D24B{a}", "#,
+                r#""rule": {"head": "D24B{a}", "#,
+                "no_step_rule",
+            ),
+            (
+                r#""head": "D24B{a}E8""#,
+                r#""head": "D24B{a}E8{c}""#,
+                "bad_rule_head",
+            ),
+            (r#"{"at": 3, "#, "{", "bad_rule_offset"),
+            (r#""eq": "E8""#, r#""eq": """#, "bad_rule_value"),
+            (r#""eq": "E8""#, r#""eq": "E""#, "bad_rule_value"),
+            (r#""mask": "FF""#, r#""mask": "FFFF""#, "bad_rule_mask"),
+            (r#""mask": "FF""#, r#""mask": "F""#, "bad_rule_mask"),
+            (r#""take_len": 4"#, r#""take_len": 0"#, "bad_rule_take"),
+            (
+                r#""take_at": 5"#,
+                r#""take_from": 5"#,
+                "identify_yields_nothing",
+            ),
+        ] {
+            assert_eq!(parse_error(from, to), reason, "{from} -> {to}");
+        }
+    }
+
+    #[test]
+    fn profile_without_a_check_takes_frames_as_they_are() {
+        // a checksum placeholder needs a check rule
+        assert_eq!(parse_error(r#""check": "sum8","#, ""), "bad_template empty");
+        let text = PROFILE
+            .replace(r#""check": "sum8","#, "")
+            .replace("{c}", "");
+        let p = Profile::parse(text.as_bytes()).unwrap();
+        assert_eq!(p.check, Check::None);
+        // no integrity rule to tell a complete short reply by
+        assert!(p.short_reply_complete(3).is_none());
+        let mut reply = vec![0xD2u8, 0x4B, 0x00, 0xA1, 0xC0];
+        reply.extend_from_slice(&[IDLE; 12]);
+        reply.push(0x00);
+        assert_eq!(p.status_region(&reply), Some(&[IDLE; 12][..]));
+        // a frame is judged without a check byte
+        let accepted = [0xD2u8, 0x4B, 0x03, 0xE8];
+        assert_eq!(p.apply(&p.identify[0].ok, 3, &accepted), Some(None));
+        // the same bytes fail the check of the test profile
+        let checked = profile();
+        assert_eq!(checked.apply(&checked.identify[0].ok, 3, &accepted), None);
+    }
+
+    #[test]
+    fn rule_is_parsed_with_its_matches_and_take() {
+        let rule = parse_rule(&serde_json::json!({
+            "len": 6,
+            "head": "D24B{a}",
+            "match": [
+                {"at": 3, "eq": "E8"},
+                {"at": 4, "mask": "F0", "eq": "C3D4"},
+                {"at": 4, "mask": "F00F", "eq": "C3D4"},
+            ],
+            "take_at": 1,
+            "take_len": 2,
+        }))
+        .unwrap();
+        assert_eq!(rule.len, Some(6));
+        assert_eq!(rule.head, "D24B{a}");
+        let matches: Vec<(usize, Option<Vec<u8>>, Vec<u8>)> = vec![
+            (3, None, vec![0xE8]),
+            (4, Some(vec![0xF0]), vec![0xC3, 0xD4]),
+            (4, Some(vec![0xF0, 0x0F]), vec![0xC3, 0xD4]),
+        ];
+        assert_eq!(rule.matches, matches);
+        assert_eq!(rule.take, Some((1, 2)));
+        // every field is optional
+        let open = parse_rule(&serde_json::json!({})).unwrap();
+        assert_eq!(open.len, None);
+        assert_eq!(open.head, "");
+        assert!(open.matches.is_empty());
+        assert_eq!(open.take, None);
+        // a take needs both its offset and its length
+        let no_len = parse_rule(&serde_json::json!({"take_at": 1})).unwrap();
+        assert_eq!(no_len.take, None);
+    }
+
+    #[test]
+    fn rule_mask_covers_the_whole_value_or_goes_byte_by_byte() {
+        fn rule(mask: &[u8]) -> Rule {
+            Rule {
+                head: "D24B{a}".to_string(),
+                matches: vec![(3, Some(mask.to_vec()), vec![0xE8, 0xC0])],
+                ..Rule::default()
+            }
+        }
+        fn reply(kind: u8, code: u8) -> Vec<u8> {
+            frame(&[0xD2, 0x4B, 0x03, kind, code])
+        }
+        let p = profile();
+        // one mask byte covers every byte of the value
+        let whole = rule(&[0xF0]);
+        assert_eq!(p.apply(&whole, 3, &reply(0xE1, 0xCF)), Some(None));
+        assert_eq!(p.apply(&whole, 3, &reply(0xE8, 0xD0)), None);
+        // a mask as long as the value has a byte for each of its bytes
+        let per_byte = rule(&[0xFF, 0xF0]);
+        assert_eq!(p.apply(&per_byte, 3, &reply(0xE8, 0xC7)), Some(None));
+        assert_eq!(p.apply(&per_byte, 3, &reply(0xE1, 0xC7)), None);
+        assert_eq!(p.apply(&per_byte, 3, &reply(0xE8, 0xD7)), None);
+    }
+
+    #[test]
+    fn rule_rejects_a_reply_too_short_for_its_match_or_take() {
+        let p = profile();
+        let reply = frame(&[0xD2, 0x4B, 0x03, 0xE8]);
+        let matching = |at: usize| Rule {
+            matches: vec![(at, None, vec![0x00, 0x00])],
+            ..Rule::default()
+        };
+        let taking = |at: usize, len: usize| Rule {
+            take: Some((at, len)),
+            ..Rule::default()
+        };
+        // the value would end past the reply
+        assert_eq!(p.apply(&matching(4), 3, &reply), None);
+        assert_eq!(p.apply(&taking(3, 3), 3, &reply), None);
+        assert_eq!(
+            p.apply(&taking(3, 2), 3, &reply),
+            Some(Some(reply[3..].to_vec()))
+        );
+        // an offset that overflows is a mismatch too
+        assert_eq!(p.apply(&matching(usize::MAX), 3, &reply), None);
+        assert_eq!(p.apply(&taking(usize::MAX, 2), 3, &reply), None);
+    }
+
+    #[test]
+    fn rack_events_need_a_frame_head_and_an_address_of_the_rack() {
+        let mut p = profile();
+        // the head at the very end of the input names nothing
+        assert!(p.event_slots(&[0xD2, 0x4B]).is_empty());
+        assert!(p.event_slots(&[0x00, 0xD2, 0x4B]).is_empty());
+        // address 0 and the one past the last slot are not slots
+        assert!(p.event_slots(&[0xD2, 0x4B, 0x00]).is_empty());
+        assert!(p.event_slots(&[0xD2, 0x4B, 0x0D]).is_empty());
+        // the last slot is one, and a slot named twice is listed once
+        let bytes = [0xD2u8, 0x4B, 0x0C, 0xD2, 0x4B, 0x0C, 0xD2, 0x4B, 0x01];
+        assert_eq!(p.event_slots(&bytes), vec![12, 1]);
+        // without a head in the profile no input names a slot
+        p.frame_head = None;
+        assert!(p.event_slots(&bytes).is_empty());
+    }
 }

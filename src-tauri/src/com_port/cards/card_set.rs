@@ -95,7 +95,7 @@ pub async fn connect_pending_rack_cards() {
 }
 
 /// Parses the server's card set of a rack (`rack/<id>/cards`): a JSON array of
-/// `{"slot":N,"iccid":"<16 hex>"}`. The whole set is rejected on any invalid
+/// `{"slot":N,"iccid":"<hex>"}`. The whole set is rejected on any invalid
 /// entry (a slot outside 1..=240, an empty ICCID, a slot or an ICCID listed
 /// twice): reconciling the sessions against a half-understood set could close
 /// a session that is fine.
@@ -171,12 +171,19 @@ pub(in crate::com_port) async fn apply_cards_set(
         log::info!("{} [CARDS] status=ignored reason=port_replaced", log_header);
         return false;
     }
-    // A set that arrived later already took over.
-    if card_epoch(&rack_id) != epoch {
+    // A set that arrived later (or a teardown) took over: its rows and
+    // sessions are the truth, the ones of this set are outdated.
+    let superseded = || {
+        if card_epoch(&rack_id) == epoch {
+            return false;
+        }
         log::info!(
             "{} [CARDS] status=superseded reason=newer_card_set",
             log_header
         );
+        true
+    };
+    if superseded() {
         return false;
     }
     // a set that follows a `link up` closes a full re-discovery: the sessions it
@@ -207,11 +214,7 @@ pub(in crate::com_port) async fn apply_cards_set(
         // Checked again under the lock the sessions are spawned under: a newer
         // set that took over and spawned its sessions since the check above
         // must not lose them to this outdated list.
-        if card_epoch(&rack_id) != epoch {
-            log::info!(
-                "{} [CARDS] status=superseded reason=newer_card_set",
-                log_header
-            );
+        if superseded() {
             return false;
         }
         let gone: Vec<String> = tasks
@@ -264,13 +267,8 @@ pub(in crate::com_port) async fn apply_cards_set(
     // Every listed card lands in this rack's UI section, configured or not,
     // and the configured ones get a session unless one already serves them.
     for (slot, iccid) in &cards {
-        // A newer set (or a teardown) took over while this one was waiting:
-        // its rows and sessions are the truth, ours are outdated.
-        if card_epoch(&rack_id) != epoch {
-            log::info!(
-                "{} [CARDS] status=superseded reason=newer_card_set",
-                log_header
-            );
+        // Checked per card: a newer set may take over while this one waits.
+        if superseded() {
             return false;
         }
         // one INFO line per card: the rack inventory is readable straight from the trace

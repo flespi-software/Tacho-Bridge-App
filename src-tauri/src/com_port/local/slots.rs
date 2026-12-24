@@ -506,4 +506,26 @@ mod tests {
         retry.reset();
         assert!(retry.due(now));
     }
+
+    #[test]
+    fn slot_table_takes_a_silent_address_for_a_hole_only_in_a_whole_silent_run() {
+        let mut slots = vec![SlotState::default(); 10];
+        slots[0].class = Class::Free;
+        slots[9].class = Class::Idle;
+        // no gap rule: every silent address below the end of the chain is a reader
+        let table = slot_table(&slots, 0);
+        assert_eq!(table.hi, 10);
+        assert!(table.states.absent.is_empty());
+        assert_eq!(table.states.faulty, vec![2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!((table.total, table.occupied, table.free), (10, 1, 9));
+        // runs of 4: 5..8 is a hole, 2..4 and 9 share their run with a reader
+        let table = slot_table(&slots, 4);
+        assert_eq!(table.hi, 10);
+        assert_eq!(table.states.free, vec![1]);
+        assert_eq!(table.states.faulty, vec![2, 3, 4, 9]);
+        assert_eq!(table.states.absent, vec![5, 6, 7, 8]);
+        assert_eq!(table.states.card, vec![10]);
+        assert_eq!((table.total, table.occupied, table.free), (6, 1, 5));
+        assert!(table.errors.is_empty());
+    }
 }

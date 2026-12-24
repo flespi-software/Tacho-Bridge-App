@@ -199,7 +199,8 @@ fn merge_synced_cards(
         }
         // One physical card belongs to one number (see `update_card_config`):
         // of two entries with the same ICCID the first in number order keeps it.
-        if !synced.iccid.is_empty() && !linked_iccids.insert(synced.iccid.clone()) {
+        // Any letter case: the lookup by ICCID ignores it too.
+        if !synced.iccid.is_empty() && !linked_iccids.insert(synced.iccid.to_ascii_uppercase()) {
             log::error!(
                 "[SYNC] status=card_skipped reason=duplicate_iccid card_number={} iccid={}",
                 number,
@@ -404,5 +405,135 @@ mod tests {
         follow_own_change(&mut config, &before);
 
         assert_eq!(config.sync.as_ref().unwrap().own_hash, None);
+    }
+
+    fn named(iccid: &str, name: &str, t_protocol: Option<&str>) -> SyncedCard {
+        SyncedCard {
+            iccid: iccid.to_string(),
+            name: Some(name.to_string()),
+            t_protocol: t_protocol.map(str::to_string),
+        }
+    }
+
+    fn change(number: &str, name: &str, kind: &'static str) -> CardChange {
+        CardChange {
+            number: number.to_string(),
+            name: Some(name.to_string()),
+            change: kind,
+        }
+    }
+
+    #[test]
+    fn merge_lists_the_changes_in_card_number_order() {
+        let mut config = sample_config();
+        let mut old = config.cards[NUMBER].clone();
+        old.iccid = "0011".to_string();
+        old.name = Some("Old one".to_string());
+        config.cards.insert("0000000000000001".to_string(), old);
+        let mut same = config.cards[NUMBER].clone();
+        same.iccid = "3333".to_string();
+        same.name = Some("Same".to_string());
+        config.cards.insert("0000000000000003".to_string(), same);
+        let cards: SyncedCards = [
+            // renamed on the server, the same physical card
+            (NUMBER, named("1122334455667788", "Renamed", Some("T0"))),
+            ("0000000000000002", named("CCDD", "New one", None)),
+            // as it is here
+            ("0000000000000003", named("3333", "Same", Some("T0"))),
+        ]
+        .into_iter()
+        .map(|(number, card)| (number.to_string(), card))
+        .collect();
+
+        let (replaced, updated) = merge_synced_cards(&mut config, cards, state(6, "server"));
+
+        // the removed one among the others, the unchanged one left out
+        assert_eq!(
+            replaced.changes,
+            vec![
+                change("0000000000000001", "Old one", "removed"),
+                change("0000000000000002", "New one", "added"),
+                change(NUMBER, "Renamed", "updated"),
+            ]
+        );
+        assert_eq!(replaced.removed, vec!["0000000000000001".to_string()]);
+        assert!(replaced.relinked.is_empty());
+        // every card taken from the copy, changed or not
+        assert_eq!(
+            updated,
+            vec!["0000000000000002", "0000000000000003", NUMBER]
+        );
+        assert_eq!(config.cards.len(), 3);
+        assert_eq!(config.cards[NUMBER].name.as_deref(), Some("Renamed"));
+        assert_eq!(config.sync, Some(state(6, "server")));
+    }
+
+    #[test]
+    fn merge_links_an_unlinked_card_without_reporting_a_relink() {
+        let mut config = sample_config();
+        config.cards.get_mut(NUMBER).unwrap().iccid = String::new();
+        let mut cards = synced_view(&config.cards);
+        cards.get_mut(NUMBER).unwrap().iccid = "AABB".to_string();
+
+        let (replaced, updated) = merge_synced_cards(&mut config, cards, state(6, "server"));
+
+        // no session of this number served another card before
+        assert!(replaced.relinked.is_empty());
+        assert!(replaced.removed.is_empty());
+        assert_eq!(
+            replaced.changes,
+            vec![change(NUMBER, "My Company Card", "updated")]
+        );
+        assert_eq!(updated, vec![NUMBER]);
+        assert_eq!(config.cards[NUMBER].iccid, "AABB");
+    }
+
+    #[test]
+    fn merge_of_the_list_as_it_is_reports_no_change() {
+        let mut config = sample_config();
+        let cards = synced_view(&config.cards);
+
+        let (replaced, updated) = merge_synced_cards(&mut config, cards, state(6, "server"));
+
+        assert_eq!(replaced, ReplacedCards::default());
+        assert_eq!(updated, vec![NUMBER]);
+        // what this instance knows beyond the synchronized fields stays
+        assert_eq!(config.cards[NUMBER].last_auth, Some((1_700_000_500, true)));
+        assert_eq!(config.sync, Some(state(6, "server")));
+    }
+
+    #[test]
+    fn merge_of_an_empty_copy_removes_every_card() {
+        let mut config = sample_config();
+        let cards = SyncedCards::new();
+
+        let (replaced, updated) = merge_synced_cards(&mut config, cards, state(6, "server"));
+
+        assert!(config.cards.is_empty());
+        assert!(updated.is_empty());
+        assert_eq!(replaced.removed, vec![NUMBER]);
+        assert!(replaced.relinked.is_empty());
+        assert_eq!(
+            replaced.changes,
+            vec![change(NUMBER, "My Company Card", "removed")]
+        );
+        assert_eq!(config.sync, Some(state(6, "server")));
+    }
+
+    #[test]
+    fn synced_view_carries_the_synchronized_fields_only() {
+        let view = synced_view(&sample_config().cards);
+        assert_eq!(view.len(), 1);
+        assert_eq!(
+            view[NUMBER],
+            named("1122334455667788", "My Company Card", Some("T0"))
+        );
+        // absent optional fields are not written: the hash is taken over this form
+        assert_eq!(
+            serde_json::to_string(&synced("AABB")).unwrap(),
+            r#"{"iccid":"AABB"}"#
+        );
+        let empty: SyncedCard = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, synced(""));
     }
 }

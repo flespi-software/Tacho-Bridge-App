@@ -869,13 +869,6 @@ pub fn setup_logging() {
         level_spec
     );
 
-    // NOTE: the update check lives in `updater.rs` (tauri-plugin-updater), which
-    // runs at startup from lib.rs and understands pre-release versions. The
-    // hand-rolled GitHub-API check that used to run here was removed: its
-    // numeric comparison dropped the channel suffix, so `0.8.0-beta.8` collapsed
-    // to `8` and every beta build reported itself as outdated against any
-    // stable release — a false "new version available" popup on each launch.
-
     // Log system information
     log_system_info();
 }
@@ -1141,5 +1134,214 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The names of the files in `archive/`, sorted.
+    fn archive_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = list_archives(dir)
+            .into_iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The text of the `log.txt` entry of a zipped generation.
+    fn archived_text(archive: &Path) -> String {
+        let zipped = std::fs::read(archive).unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zipped)).expect("valid zip");
+        let mut entry = archive.by_name("log.txt").expect("log.txt entry");
+        let mut content = String::new();
+        std::io::Read::read_to_string(&mut entry, &mut content).unwrap();
+        content
+    }
+
+    #[test]
+    fn a_record_written_in_pieces_is_not_split_by_a_rotation() {
+        let dir = scratch_dir("record-boundary");
+        let mut writer = RotatingLogWriter::new(dir.clone(), 8, 3).unwrap();
+
+        // one record in two writes: the limit is passed in the middle of it
+        writer.write_all(b"first half of a record, ").unwrap();
+        writer.write_all(b"its second half\n").unwrap();
+        writer.write_all(b"next record\n").unwrap(); // this write rotates first
+        writer.flush().unwrap();
+
+        let archived = std::fs::read_to_string(dir.join("log.1.txt")).unwrap();
+        assert_eq!(archived, "first half of a record, its second half\n");
+        let current = std::fs::read_to_string(dir.join("log.txt")).unwrap();
+        assert_eq!(current, "next record\n");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_broken_sink_swallows_lines_until_the_file_is_open_again() {
+        let dir = scratch_dir("broken-sink");
+        let mut writer = RotatingLogWriter::new(dir.clone(), 1024, 3).unwrap();
+        // the reopen after a rotation failed a moment ago
+        writer.file = None;
+        writer.failed_rotate_at = Some(Instant::now());
+
+        assert!(!writer.rotation_due());
+        assert_eq!(writer.write(b"lost line\n").unwrap(), 10);
+        writer.flush().unwrap();
+        assert_eq!(std::fs::metadata(dir.join("log.txt")).unwrap().len(), 0);
+
+        // the retry is due: the next write opens the file first
+        writer.failed_rotate_at = None;
+        assert!(writer.rotation_due());
+        writer.write_all(b"kept line\n").unwrap();
+        writer.flush().unwrap();
+        let current = std::fs::read_to_string(dir.join("log.txt")).unwrap();
+        assert_eq!(current, "kept line\n");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generations_archived_in_the_same_second_get_their_own_archives() {
+        let dir = scratch_dir("same-second");
+        let one = dir.join("one.txt");
+        let two = dir.join("two.txt");
+        std::fs::write(&one, b"generation one\n").unwrap();
+        std::fs::write(&two, b"generation two\n").unwrap();
+
+        archive_log_generation(&dir, &one, 3).unwrap();
+        archive_log_generation(&dir, &two, 3).unwrap();
+
+        let names = archive_names(&dir);
+        assert_eq!(names.len(), 2, "{names:?}");
+        let mut contents = Vec::new();
+        for name in &names {
+            assert!(name.starts_with("log_") && name.ends_with(".zip"), "{name}");
+            contents.push(archived_text(&dir.join("archive").join(name)));
+        }
+        contents.sort();
+        assert_eq!(contents, vec!["generation one\n", "generation two\n"]);
+        // the sources are the caller's to remove
+        assert!(one.exists());
+        assert!(two.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn archiving_a_missing_generation_fails_and_leaves_no_partial_archive() {
+        let dir = scratch_dir("archive-missing");
+
+        assert!(archive_log_generation(&dir, &dir.join("absent.txt"), 3).is_err());
+        assert!(archive_names(&dir).is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn partial_archives_of_a_previous_run_are_removed() {
+        let dir = scratch_dir("partial-archives");
+        // no archive directory yet: nothing to do
+        remove_partial_archives(&dir);
+
+        let archive_dir = dir.join("archive");
+        std::fs::create_dir_all(&archive_dir).unwrap();
+        for name in [
+            "log_20260101_000000.zip",
+            "log_20260102_000000.zip.part",
+            "log_20260102_000000_1.zip.part",
+            "notes.zip.part",
+        ] {
+            std::fs::write(archive_dir.join(name), b"x").unwrap();
+        }
+
+        remove_partial_archives(&dir);
+
+        assert_eq!(
+            archive_names(&dir),
+            vec!["log_20260101_000000.zip", "notes.zip.part"]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detached_files_of_an_interrupted_archiving_are_picked_up() {
+        let dir = scratch_dir("leftover-detached");
+        let leftover = dir.join("log.1.archiving.20260101_000000.0.txt");
+        std::fs::write(&leftover, b"left by a previous run").unwrap();
+        // neither a detached generation nor an oversized one
+        std::fs::write(dir.join("log.1.archiving.notes.zip"), b"x").unwrap();
+        std::fs::write(dir.join("log.1.txt"), b"small").unwrap();
+
+        let detached = detach_oversized_generation(&dir, 10);
+        assert_eq!(detached, vec![leftover.clone()]);
+        assert!(leftover.exists());
+        assert!(dir.join("log.1.txt").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detach_temp_paths_are_unique_and_named_as_detached_generations() {
+        let dir = Path::new("logs");
+        let one = detach_temp_path(dir);
+        let two = detach_temp_path(dir);
+        assert_ne!(one, two);
+        for path in [&one, &two] {
+            assert_eq!(path.parent(), Some(dir));
+            let name = path.file_name().unwrap().to_string_lossy();
+            assert!(
+                name.starts_with("log.1.archiving.") && name.ends_with(".txt"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn level_names_are_read_in_any_case_and_with_spaces() {
+        assert_eq!(parse_level("debug"), Some(log::LevelFilter::Debug));
+        assert_eq!(parse_level(" WARN "), Some(log::LevelFilter::Warn));
+        assert_eq!(parse_level("Off"), Some(log::LevelFilter::Off));
+        assert_eq!(parse_level("verbose"), None);
+        assert_eq!(parse_level(""), None);
+    }
+
+    #[test]
+    fn tba_log_spec_skips_what_it_cannot_read() {
+        // an unknown level, bare or of a module, changes nothing
+        let (baseline, modules) = parse_level_spec("verbose, smart_card=loud");
+        assert_eq!(baseline, log::LevelFilter::Info);
+        assert!(modules.is_empty());
+        // empty parts are skipped, the last bare level is the baseline
+        let (baseline, modules) = parse_level_spec(" debug ,, error, mqtt = trace ,");
+        assert_eq!(baseline, log::LevelFilter::Error);
+        assert_eq!(
+            modules,
+            vec![("app_lib::mqtt".to_string(), log::LevelFilter::Trace)]
+        );
+        let (baseline, modules) = parse_level_spec("");
+        assert_eq!(baseline, log::LevelFilter::Info);
+        assert!(modules.is_empty());
+    }
+
+    /// Whether a record of `target` at the level `at` gets past the app filter.
+    fn passes(target: &str, at: log::Level) -> bool {
+        let metadata = log::Metadata::builder().level(at).target(target).build();
+        app_filter(&metadata)
+    }
+
+    #[test]
+    fn the_app_filter_leaves_dependencies_to_the_dispatch_level() {
+        assert!(passes("rumqttc::v5::eventloop", log::Level::Trace));
+        // a target that only starts like the app's own
+        assert!(passes("app_library", log::Level::Trace));
+        // the app's own records go by the app level: errors always, trace never
+        assert!(passes("app_lib", log::Level::Error));
+        assert!(passes("app_lib::mqtt::client", log::Level::Error));
+        assert!(!passes("app_lib::mqtt::client", log::Level::Trace));
+    }
+
+    #[test]
+    fn a_backtrace_is_not_due_while_the_clock_is_behind_the_last_one() {
+        assert!(!panic_backtrace_due(PANIC_BACKTRACE_FIRST, 5, 1_000));
     }
 }

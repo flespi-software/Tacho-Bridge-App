@@ -133,8 +133,8 @@ pub(super) fn drain_buffered(port: &mut Box<dyn SerialPort>, log_header: &str) -
 ///   * gap BETWEEN bytes of a reply already in flight — that is `idle`, the line silence
 ///     that marks the end of the reply. Tens of milliseconds.
 ///
-/// Using `idle` for both is what made every large command come back `no_reply` while short
-/// ones went through: the reply was on its way, we just stopped listening. So the port
+/// With `idle` for both, every large command would come back `no_reply` while short
+/// ones went through: the reply is on its way, but nobody listens any more. So the port
 /// timeout starts at `first_wait` and drops to `idle` as soon as the first bytes land — a
 /// non-empty `carry` (bytes the rack already pushed) means the reply has started, so the
 /// silence bound applies from the very first read.
@@ -273,9 +273,8 @@ pub(super) fn read_reply_inner(
                 note_io_ok(&**port);
                 if first_byte_pending {
                     // reply started: from here on the read is bounded by line silence.
-                    // The elapsed time is logged because a first byte arriving later
-                    // than `idle` is exactly the condition that used to be reported as
-                    // `no_reply` — worth seeing in a log when tuning the server timings.
+                    // The elapsed time is logged: a first byte arriving later than
+                    // `idle` is worth seeing when tuning the server timings.
                     first_byte_pending = false;
                     let ttfb = read_started.elapsed();
                     if ttfb > idle {
@@ -351,9 +350,9 @@ pub(super) fn resync_line(port: &mut Box<dyn SerialPort>, log_header: &str) -> b
 }
 
 /// Listens for up to `interval` for bytes the device sends without being asked, and reads
-/// them whole once they start. This replaces the blind sleep that used to sit between polls:
-/// bytes that arrive while nothing reads the line must never be lost, since they may be the
-/// result of the running operation. An empty reply means the interval elapsed in silence,
+/// them whole once they start. The wait between polls is a read, never a sleep: bytes that
+/// arrive while nothing reads the line must never be lost, since they may be the result of
+/// the running operation. An empty reply means the interval elapsed in silence,
 /// time to send the next poll.
 pub(super) fn wait_for_push(
     port: &mut Box<dyn SerialPort>,
@@ -389,7 +388,7 @@ pub(super) fn wait_for_push(
 ///     They are carried into the reply and the
 ///     server's multi-frame parser picks the outcome frame out of the concatenation.
 ///
-/// Blind-clearing on every write is what ate the result of every card operation slow
+/// Clearing the buffer on every write would eat the result of every card operation slow
 /// enough to finish between two read windows, after which the slot reports plain idle.
 fn settle_line(
     port: &mut Box<dyn SerialPort>,
@@ -617,8 +616,8 @@ mod tests {
     #[test]
     fn stale_reply_tail_is_drained_before_the_next_command() {
         let port = ScriptedPort::new(&[(CMD, &[(10, ACCEPTED)])]).with_pending("DEAD");
-        // The prefix is already buffered, but the rest of the old reply
-        // arrives after the new command would previously have been sent.
+        // The prefix is already buffered, the rest of the old reply arrives
+        // later: the new command must wait for it.
         port.state.lock().unwrap().scheduled.push((
             std::time::Instant::now() + Duration::from_millis(50),
             hex::decode("BEEF").unwrap(),
@@ -647,6 +646,30 @@ mod tests {
         let (ex, end) = exchange_once(&mut port, CMD, T_IDLE, T_DEADLINE, true, "TEST |");
         assert_eq!(ex.err, SERIAL_ERR_NO_REPLY);
         assert_eq!(end, READ_END_DEADLINE);
+        assert!(writes.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_deadline_below_the_floor_expires_the_exchange_without_a_write() {
+        let port = ScriptedPort::new(&[(CMD, &[(10, ACCEPTED)])]);
+        let writes = port.writes.clone();
+        let mut port: Box<dyn SerialPort> = Box::new(port);
+        for spent in [Duration::ZERO, Duration::from_millis(SERIAL_MS_MIN - 1)] {
+            let (ex, end) = exchange_once(&mut port, CMD, T_IDLE, spent, true, "TEST |");
+            assert_eq!(ex, SerialExchange::error(SERIAL_ERR_TRANSACTION_EXPIRED));
+            assert_eq!(end, READ_END_DEADLINE);
+        }
+        assert!(writes.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_command_that_is_not_hex_is_refused_without_a_write() {
+        let port = ScriptedPort::new(&[]);
+        let writes = port.writes.clone();
+        let mut port: Box<dyn SerialPort> = Box::new(port);
+        let (ex, end) = exchange_once(&mut port, "C0DE0", T_IDLE, T_DEADLINE, true, "TEST |");
+        assert_eq!(ex, SerialExchange::error(SERIAL_ERR_BAD_HEX));
+        assert_eq!(end, READ_END_ERROR);
         assert!(writes.lock().unwrap().is_empty());
     }
 }

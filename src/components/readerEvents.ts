@@ -38,8 +38,8 @@ export function isCardsSyncPayload(raw: unknown): raw is CardsSyncPayload {
 /**
  * The PCSC monitor sends the bitflags Debug form "State(CHANGED | PRESENT)";
  * the MQTT emitter sends a bare "PRESENT". Parse the parenthesized form and
- * fall back to the raw string, then pick the first meaningful flag — the
- * positional [1] this used to be broke on single-flag and no-CHANGED forms.
+ * fall back to the raw string, then pick the first meaningful flag: CHANGED
+ * may lead the list, be the only flag, or be absent.
  */
 export function readerStatus(cardState: string): string {
   const inner = cardState.match(/\(([^)]*)\)/)?.[1] ?? cardState

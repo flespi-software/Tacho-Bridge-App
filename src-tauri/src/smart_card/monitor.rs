@@ -118,11 +118,8 @@ pub(super) fn setup_reader_states(
     Ok(())
 }
 
-/// Guards against starting more than one smart-card monitor. `initialize_backend`
-/// in `lib.rs` runs once, so this is a backstop rather than the load-bearing
-/// guard it was when initialization hung off the repeatable `frontend-loaded`
-/// event: a second monitor would mean duplicate PCSC contexts and doubled APDU
-/// traffic to the same card.
+/// Guards against starting more than one smart-card monitor: a second one
+/// would mean duplicate PCSC contexts and doubled APDU traffic to the same card.
 static MONITOR_RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// Automatically sync cards.
@@ -400,4 +397,23 @@ fn monitor_pass() -> Result<PassEnd, pcsc::Error> {
 
     debug!("Re-establishing context...");
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_service_that_is_not_running_counts_as_gone() {
+        assert!(pcsc_service_gone(pcsc::Error::NoService));
+        assert!(pcsc_service_gone(pcsc::Error::ServiceStopped));
+        for e in [
+            pcsc::Error::NoReadersAvailable,
+            pcsc::Error::ReaderUnavailable,
+            pcsc::Error::Timeout,
+            pcsc::Error::Cancelled,
+        ] {
+            assert!(!pcsc_service_gone(e));
+        }
+    }
 }

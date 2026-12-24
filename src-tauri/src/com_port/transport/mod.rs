@@ -91,7 +91,7 @@ impl SerialExchange {
         }
     }
 
-    /// True when the exchange fully succeeded (the only cacheable outcome).
+    /// True when the exchange fully succeeded: a reply without an error code.
     pub(super) fn is_ok(&self) -> bool {
         self.err.is_empty()
     }
@@ -173,8 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn exchange_only_success_is_cacheable() {
-        // Idempotency contract: cache only fully successful exchanges.
+    fn exchange_is_ok_only_without_an_error() {
         assert!(SerialExchange::ok("AA".into()).is_ok());
         assert!(!SerialExchange::error(SERIAL_ERR_NO_REPLY).is_ok());
         assert!(!SerialExchange {

@@ -234,4 +234,149 @@ mod tests {
             SERIAL_ERR_BAD_HEX
         );
     }
+
+    /// The envelope of a well-formed test payload.
+    fn envelope(json: serde_json::Value) -> SerialEnvelope {
+        parse_envelope(&json)
+            .expect("is an envelope")
+            .expect("parses")
+    }
+
+    #[test]
+    fn hex_is_validated_and_uppercased() {
+        assert_eq!(normalize_hex("c0de01"), Ok("C0DE01".to_string()));
+        assert_eq!(normalize_hex(""), Ok(String::new()));
+        assert_eq!(normalize_hex("ABC"), Err(SERIAL_ERR_BAD_HEX));
+        assert_eq!(normalize_hex("C0 DE"), Err(SERIAL_ERR_BAD_HEX));
+    }
+
+    #[test]
+    fn timing_field_is_capped_and_absent_unless_an_unsigned_number() {
+        let json = serde_json::json!({
+            "zero": 0,
+            "mid": 250,
+            "max": SERIAL_MS_MAX,
+            "huge": u64::MAX,
+            "negative": -5,
+            "fraction": 1.5,
+            "text": "40",
+            "null": null,
+        });
+        assert_eq!(ms_field(&json, "zero"), Some(0));
+        assert_eq!(ms_field(&json, "mid"), Some(250));
+        assert_eq!(ms_field(&json, "max"), Some(SERIAL_MS_MAX));
+        assert_eq!(ms_field(&json, "huge"), Some(SERIAL_MS_MAX));
+        for key in ["negative", "fraction", "text", "null", "missing"] {
+            assert_eq!(ms_field(&json, key), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn bounded_timing_has_a_floor_a_cap_and_a_default() {
+        let json = serde_json::json!({
+            "zero": 0,
+            "low": 19,
+            "mid": 250,
+            "huge": u64::MAX,
+            "negative": -1,
+            "fraction": 2.5,
+            "text": "40",
+        });
+        let default = Duration::from_millis(777);
+        let floor = Duration::from_millis(SERIAL_MS_MIN);
+        assert_eq!(bounded_ms(&json, "zero", default), floor);
+        assert_eq!(bounded_ms(&json, "low", default), floor);
+        assert_eq!(
+            bounded_ms(&json, "mid", default),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            bounded_ms(&json, "huge", default),
+            Duration::from_millis(SERIAL_MS_MAX)
+        );
+        // anything but an unsigned number counts as absent
+        for key in ["negative", "fraction", "text", "missing"] {
+            assert_eq!(bounded_ms(&json, key, default), default, "{key}");
+        }
+        // the default is taken as it is, below the floor too
+        assert_eq!(bounded_ms(&json, "missing", Duration::ZERO), Duration::ZERO);
+    }
+
+    #[test]
+    fn envelope_without_timings_gets_the_defaults() {
+        let env = envelope(serde_json::json!({
+            "serial_cmd": "c0de01",
+            "poll": {"cmd": "5701", "while": "b501"},
+        }));
+        // hex is uppercased at parse time
+        assert_eq!(env.cmd_hex, "C0DE01");
+        assert_eq!(env.expect_hex, None);
+        assert_eq!(env.idle, Duration::from_millis(800));
+        assert_eq!(env.deadline, Duration::from_secs(5));
+        let poll = env.poll.expect("poll spec");
+        assert_eq!(poll.cmd_hex, "5701");
+        assert_eq!(poll.while_hex, "B501");
+        assert_eq!(poll.interval, Duration::from_millis(20));
+        assert_eq!(poll.deadline, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn envelope_timings_are_bounded_and_a_zero_poll_deadline_is_kept() {
+        let env = envelope(serde_json::json!({
+            "serial_cmd": "AB",
+            "expect": "ac01",
+            "idle_ms": 0,
+            "deadline_ms": u64::MAX,
+            "poll": {"cmd": "AB", "while": "CD", "interval_ms": 0, "deadline_ms": 0},
+        }));
+        assert_eq!(env.expect_hex.as_deref(), Some("AC01"));
+        assert_eq!(env.idle, Duration::from_millis(SERIAL_MS_MIN));
+        assert_eq!(env.deadline, Duration::from_millis(SERIAL_MS_MAX));
+        let poll = env.poll.expect("poll spec");
+        assert_eq!(poll.interval, Duration::from_millis(SERIAL_MS_MIN));
+        // the poll deadline has a cap and no floor
+        assert_eq!(poll.deadline, Duration::ZERO);
+        let capped = parse_poll_spec(&serde_json::json!({
+            "cmd": "AB",
+            "while": "CD",
+            "deadline_ms": u64::MAX,
+        }))
+        .expect("parses");
+        assert_eq!(capped.deadline, Duration::from_millis(SERIAL_MS_MAX));
+    }
+
+    #[test]
+    fn poll_spec_needs_both_byte_strings_as_hex_text() {
+        for spec in [
+            serde_json::json!({"while": "CD"}),
+            serde_json::json!({"cmd": "AB"}),
+            serde_json::json!({"cmd": 5, "while": "CD"}),
+            serde_json::json!({"cmd": "AB", "while": ["CD"]}),
+            serde_json::json!({"cmd": "ABC", "while": "CD"}),
+            serde_json::json!({"cmd": "AB", "while": "XY"}),
+        ] {
+            assert_eq!(
+                parse_poll_spec(&spec).unwrap_err(),
+                SERIAL_ERR_BAD_HEX,
+                "{spec}"
+            );
+        }
+    }
+
+    #[test]
+    fn envelope_with_a_malformed_field_reports_bad_hex() {
+        for payload in [
+            serde_json::json!({"serial_cmd": "ABC"}),
+            serde_json::json!({"serial_cmd": "AB", "expect": "XY"}),
+            serde_json::json!({"serial_cmd": "AB", "poll": "5701"}),
+        ] {
+            assert_eq!(
+                parse_envelope(&payload).unwrap().unwrap_err(),
+                SERIAL_ERR_BAD_HEX,
+                "{payload}"
+            );
+        }
+        // a command that is not a string is not an envelope at all
+        assert!(parse_envelope(&serde_json::json!({"serial_cmd": 5})).is_none());
+    }
 }

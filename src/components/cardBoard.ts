@@ -3,8 +3,17 @@
 // by location. Pure functions only, so the grouping and filter rules are unit
 // tested without mounting a component.
 
-import type { RackState, Reader, SmartCard } from './models'
+import {
+  SLOT_CLASSES,
+  SLOT_FAULT,
+  UNSERVED,
+  type RackSlotStates,
+  type RackState,
+  type Reader,
+  type SmartCard,
+} from './models'
 import { formatExpire } from './cardFormatters'
+import { plural } from './plural'
 
 /** Company smart card number: 16 alphanumeric uppercase characters. */
 export const CARD_NUMBER_REGEXP = /^[A-Z0-9]{16}$/
@@ -66,7 +75,7 @@ export interface CardEntry {
   fault?: string | undefined
   /**
    * The session of the card is up but the server does not serve it: the
-   * reason code it gave, or 'unconfirmed' while its answer is awaited.
+   * reason code it gave, or UNSERVED.unconfirmed while its answer is awaited.
    */
   unserved?: string | undefined
 }
@@ -84,19 +93,27 @@ export interface CardGroup {
   rack?: RackState | undefined
 }
 
-/** "1 card", "3 cards". */
-export function plural(n: number, one: string, many = `${one}s`): string {
-  return `${n} ${n === 1 ? one : many}`
+/** The server has yet to answer whether it serves the card: nothing is wrong so far. */
+export function isAwaitingServer(unserved: string | undefined): boolean {
+  return unserved === UNSERVED.unconfirmed
 }
 
-function sessionStatus(
+/**
+ * Session state of a configured card, and why the server does not serve it.
+ * `live` is false for a card whose rack is disconnected: it is offline and
+ * nothing is known about the server side.
+ */
+function sessionState(
+  live: boolean,
   online: boolean | null | undefined,
   authentication: boolean | null | undefined,
-): CardStatus {
-  // Same precedence as the old status icon: no session means offline, even if
-  // a stale authentication flag is still set.
-  if (!online) return 'offline'
-  return authentication ? 'active' : 'online'
+  problem: string | null | undefined,
+): { status: CardStatus; unserved: string | undefined } {
+  const unserved = live && online && problem ? problem : undefined
+  // A card the server does not serve is not online, whatever its session says.
+  // No session means offline, even if a stale authentication flag is still set.
+  if (!live || unserved || !online) return { status: 'offline', unserved }
+  return { status: authentication ? 'active' : 'online', unserved }
 }
 
 export function readerModelName(name: string): string {
@@ -127,25 +144,20 @@ function readerEntry(reader: Reader, index: number, cards: Record<string, SmartC
     readerModel: model,
     readerName: reader.name,
   }
-  // A reader that PC/SC no longer knows, or one without a card, is shown as
-  // an empty slot. A card that is present but whose ICCID could not be read
-  // is not: it stays an unlinked card with the hint to reinsert it.
-  if (
-    reader.status === 'UNKNOWN' ||
-    (reader.status !== 'PRESENT' && !reader.iccid && !reader.card_number)
-  ) {
+  // A reader without a card is shown as an empty slot (a reader PC/SC no
+  // longer knows never gets here: `applyReaderEvent` removes it). A card that
+  // is present but whose ICCID could not be read is not empty: it stays an
+  // unlinked card with the hint to reinsert it.
+  if (reader.status !== 'PRESENT' && !reader.iccid && !reader.card_number) {
     return { ...base, status: 'empty', iccid: '', number: '', name: reader.name }
   }
   if (!reader.card_number) {
     return { ...base, status: 'unlinked', number: '', name: '' }
   }
   const card = cards[reader.card_number]
-  // A card the server does not serve is not online, whatever its session says.
-  const unserved = reader.online && reader.problem ? reader.problem : undefined
   return {
     ...base,
-    status: unserved ? 'offline' : sessionStatus(reader.online, reader.authentication),
-    unserved,
+    ...sessionState(true, reader.online, reader.authentication, reader.problem),
     number: reader.card_number,
     name: card?.name ?? '',
     card,
@@ -154,20 +166,20 @@ function readerEntry(reader: Reader, index: number, cards: Record<string, SmartC
 
 /** Short text of a slot fault, for the row and the tile. */
 export function faultShort(reason: string): string {
-  return reason === 'rack_error' ? 'card error' : 'identification failed'
+  return reason === SLOT_FAULT.rackError ? 'card error' : 'identification failed'
 }
 
 /** What went wrong in a slot, in a sentence fragment for the opened row. */
 export function faultDetail(reason: string): string {
   switch (reason) {
-    case 'rack_error':
+    case SLOT_FAULT.rackError:
       return 'the rack reports the card in this slot in error'
-    case 'unexpected_reply':
+    case SLOT_FAULT.unexpectedReply:
       return 'the reader of the slot answered with an unexpected reply'
-    case 'no_reply':
-    case 'serial_queue_timeout':
+    case SLOT_FAULT.noReply:
+    case SLOT_FAULT.serialQueueTimeout:
       return 'the reader of the slot did not answer'
-    case 'truncated':
+    case SLOT_FAULT.truncated:
       return 'the reply of the reader was cut off'
     default:
       return 'the card in this slot could not be read'
@@ -177,11 +189,11 @@ export function faultDetail(reason: string): string {
 /** Short text of why the server does not serve a card, for the row and the tile. */
 export function unservedShort(reason: string): string {
   switch (reason) {
-    case 'unconfirmed':
+    case UNSERVED.unconfirmed:
       return 'waiting for the server'
-    case 'not_registered':
+    case UNSERVED.notRegistered:
       return 'not created on the server'
-    case 'wrong_device_type':
+    case UNSERVED.wrongDeviceType:
       return 'wrong device type on the server'
     default:
       return 'not served by the server'
@@ -191,11 +203,11 @@ export function unservedShort(reason: string): string {
 /** What is wrong on the server side and what to do about it, for the opened row. */
 export function unservedDetail(reason: string): string {
   switch (reason) {
-    case 'unconfirmed':
+    case UNSERVED.unconfirmed:
       return 'The server has not confirmed this card yet.'
-    case 'not_registered':
+    case UNSERVED.notRegistered:
       return "There is no device for this card on the server. Create a device of the 'Tacho Bridge Card' type with the card number as its ident; the app asks the server again every few minutes."
-    case 'wrong_device_type':
+    case UNSERVED.wrongDeviceType:
       return "The device of this card on the server has another device type. It must be 'Tacho Bridge Card'; the app asks the server again every few minutes."
     default:
       return 'The server does not serve this card. Check its device on the server.'
@@ -209,7 +221,7 @@ function rackEntries(rack: RackState, cards: Record<string, SmartCard>): CardEnt
   const faults = new Map<number, string>()
   if (rack.connected && rack.slots) {
     for (const slot of rack.slots.states.error) faults.set(slot, '')
-    for (const e of rack.slots.errors ?? []) if (faults.has(e.slot)) faults.set(e.slot, e.reason)
+    for (const e of rack.slots.errors) if (faults.has(e.slot)) faults.set(e.slot, e.reason)
   }
   const base = (slot: number, iccid: string) => {
     const slotLabel = String(slot).padStart(3, '0')
@@ -230,12 +242,9 @@ function rackEntries(rack: RackState, cards: Record<string, SmartCard>): CardEnt
       return { ...b, status: 'unlinked', number: '', name: '' }
     }
     const card = cards[rc.card_number]
-    // A card the server does not serve is not online, whatever its session says.
-    const unserved = rack.connected && rc.online && rc.problem ? rc.problem : undefined
     return {
       ...b,
-      status: rack.connected && !unserved ? sessionStatus(rc.online, rc.authentication) : 'offline',
-      unserved,
+      ...sessionState(rack.connected, rc.online, rc.authentication, rc.problem),
       number: rc.card_number,
       // The live config wins over the name the rack snapshot carried.
       name: card?.name ?? rc.name ?? '',
@@ -251,8 +260,10 @@ function rackEntries(rack: RackState, cards: Record<string, SmartCard>): CardEnt
   return rows.sort((a, b) => a.slot - b.slot)
 }
 
-/** Class of one slot of the rack's slot table, as the backend sent it. */
-export type SlotClass = 'free' | 'faulty' | 'card' | 'discovered' | 'error'
+/** Class of one cell of the slot map: every class of the slot table but the addressing gaps. */
+export type SlotClass = Exclude<keyof RackSlotStates, 'absent'>
+
+const CELL_CLASSES = SLOT_CLASSES.filter((c): c is SlotClass => c !== 'absent')
 
 export interface SlotCell {
   slot: number
@@ -310,8 +321,7 @@ export function slotMapCells(rack: RackState, entries: CardEntry[]): SlotCell[] 
   const table = rack.slots
   if (!table) return []
   const cls = new Map<number, SlotClass>()
-  for (const c of ['free', 'faulty', 'card', 'discovered', 'error'] as const)
-    for (const slot of table.states[c]) cls.set(slot, c)
+  for (const c of CELL_CLASSES) for (const slot of table.states[c]) cls.set(slot, c)
   const absent = new Set(table.states.absent)
   const bySlot = new Map(entries.map((e) => [e.slot, e]))
 
@@ -465,10 +475,13 @@ export function daysToExpiry(entry: CardEntry, now: number): number | null {
   return Math.floor((expire * 1000 - now) / DAY_MS)
 }
 
-/** Expired or expiring soon, or the last authentication failed. */
+/**
+ * The card needs a look: its slot is in error, the server refuses to serve
+ * it, it is expired or expires soon, or its last authentication failed.
+ */
 export function needsAttention(entry: CardEntry, now: number): boolean {
   if (entry.fault !== undefined) return true
-  if (entry.unserved !== undefined && entry.unserved !== 'unconfirmed') return true
+  if (entry.unserved !== undefined && !isAwaitingServer(entry.unserved)) return true
   if (entry.status === 'unlinked' || entry.status === 'empty') return false
   const days = daysToExpiry(entry, now)
   if (days !== null && days <= EXPIRY_WARN_DAYS) return true
@@ -547,7 +560,7 @@ export function authLine(entry: CardEntry, now: number): ToneText {
   if (entry.unserved !== undefined)
     return {
       text: unservedShort(entry.unserved),
-      tone: entry.unserved === 'unconfirmed' ? 'muted' : 'danger',
+      tone: isAwaitingServer(entry.unserved) ? 'muted' : 'danger',
     }
   if (entry.status === 'unlinked') return { text: 'not in configuration', tone: 'muted' }
   const last = entry.card?.last_auth
@@ -653,6 +666,33 @@ export function parseViewPrefs(raw: string | null): ViewPrefs {
   }
 }
 
+/** Reads the stored fold state of the groups, dropping anything unexpected. */
+export function parseOpenGroups(raw: string | null): Record<string, boolean> {
+  let parsed: unknown
+  try {
+    parsed = raw ? JSON.parse(raw) : null
+  } catch {
+    parsed = null
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+  return Object.fromEntries(
+    Object.entries(parsed).filter((kv): kv is [string, boolean] => typeof kv[1] === 'boolean'),
+  )
+}
+
+/**
+ * Whether a group is shown expanded: the saved choice, else readers and racks
+ * expanded and the not-inserted list folded. A reader model group without a
+ * choice of its own takes the one saved for the group of no readers.
+ */
+export function isGroupOpen(saved: Record<string, boolean>, id: string): boolean {
+  return (
+    saved[id] ??
+    (id.startsWith(`${READERS_GROUP}:`) ? saved[READERS_GROUP] : undefined) ??
+    id !== NOT_INSERTED_GROUP
+  )
+}
+
 export interface GroupSummary {
   counts: Record<Exclude<CardStatus, 'empty'>, number>
   /** Cards in the group, not counting empty readers. */
@@ -673,10 +713,13 @@ export function summarize(group: CardGroup, now: number): GroupSummary {
   return { counts, total, attention }
 }
 
+export interface LinkableCard {
+  number: string
+  card: SmartCard
+}
+
 /** Configured cards without an ICCID: the ones an unknown card can be linked to. */
-export function linkableCards(
-  cards: Record<string, SmartCard>,
-): { number: string; card: SmartCard }[] {
+export function linkableCards(cards: Record<string, SmartCard>): LinkableCard[] {
   return Object.entries(cards)
     .filter(([, card]) => !card.iccid)
     .map(([number, card]) => ({ number, card }))

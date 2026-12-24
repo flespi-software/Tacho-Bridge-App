@@ -134,10 +134,10 @@ pub async fn update_server(
         // yet: the user saving the settings is the moment to try right away.
         // Without it a first run whose Documents was unavailable at launch has
         // no file for the read-modify-write below, and the save could never
-        // succeed until the retry happened to run. The background retry still
-        // runs its own recovery (debug window, card rescan) when it next ticks;
-        // the dialog reconnects by itself after a successful save.
-        if !is_initialized() {
+        // succeed until the retry happened to run. The dialog reconnects by
+        // itself after a successful save.
+        let recovered = !is_initialized();
+        if recovered {
             match init_config() {
                 Ok(()) => log::info!("[CONFIG] status=recovered by=settings_save"),
                 Err(e) => {
@@ -155,7 +155,7 @@ pub async fn update_server(
             }
         };
 
-        match update_server_config(
+        let updated = match update_server_config(
             &config_path,
             &host_for_task,
             tls,
@@ -172,7 +172,13 @@ pub async fn update_server(
                 log::error!("Failed to update server address: {}", e);
                 false
             }
+        };
+        // The rest of the recovery (card list, access warning, debug window,
+        // card rescan) is the startup retry's: woken instead of left to its tick.
+        if recovered {
+            crate::kick_config_retry();
         }
+        updated
     })
     .await
     .unwrap_or_else(|e| {

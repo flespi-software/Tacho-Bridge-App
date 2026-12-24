@@ -9,7 +9,9 @@ export function isShutdownState(raw: unknown): raw is ShutdownState {
   if (!raw || typeof raw !== 'object') return false
   const value = raw as Record<string, unknown>
   return (
-    ['indicators', 'connections', 'installing'].includes(String(value.phase)) &&
+    (value.phase === 'indicators' ||
+      value.phase === 'connections' ||
+      value.phase === 'installing') &&
     typeof value.slots === 'number' &&
     Number.isInteger(value.slots) &&
     value.slots >= 0 &&
