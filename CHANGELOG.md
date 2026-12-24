@@ -435,3 +435,9 @@ All notable changes to this project will be documented in this file.
 - Less log noise. The extended debug log no longer contains raw card rack replies, only their digests.
 - Safer release builds that are re-run automatically when GitHub leaves them without a runner.
 - Updated the libraries the application is built with, including Tauri 2.13.1. Much of the code was reworked into smaller tested parts with no change in behaviour.
+
+### [0.8.5-beta.1] - 2026-12-24
+
+🛠 Fixes
+
+- Fixed a config.yaml with broken syntax giving the application a new identity, a card list and an access warning left stale after the configuration was recovered by a settings save, a closing reader card session still running requests on its card, the rack scan indicator missing when the server connection came up later, and ICCIDs that differ only by letter case being treated as different cards. A refused rack slot release is now logged with its reason, saving the same server address or credentials no longer rewrites config.yaml, and the window and backend code is covered by more unit tests.
