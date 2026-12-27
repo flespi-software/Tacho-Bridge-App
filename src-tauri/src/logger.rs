@@ -181,6 +181,12 @@ fn log_dir() -> PathBuf {
     preferred_log_dir()
 }
 
+/// The directory the log files are written to, for the diagnostics the user
+/// reaches from the settings dialog.
+pub fn log_dir_path() -> PathBuf {
+    log_dir()
+}
+
 /// Re-emits the "cannot write the log" warning: the startup emit usually
 /// fires before the webview is listening. Called on `frontend-loaded`.
 pub fn replay_access_warning() {

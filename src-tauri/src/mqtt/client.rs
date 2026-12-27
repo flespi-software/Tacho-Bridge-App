@@ -67,6 +67,37 @@ pub(crate) fn classify_connection_error(e: &ConnectionError) -> (String, bool) {
     }
 }
 
+/// What a failure `kind` of `classify_connection_error` means, as a sentence
+/// for the user: the window shows it while the application is disconnected.
+pub(crate) fn failure_text(kind: &str) -> &'static str {
+    match kind {
+        "dns_lookup_failed" => {
+            "The server name could not be resolved. Check the server address and the internet connection."
+        }
+        "io_ConnectionRefused" => {
+            "Nothing accepts connections at the server address. Check the address and the port."
+        }
+        "io_TimedOut" | "timeout" => {
+            "The server did not answer in time. Check the internet connection and the firewall."
+        }
+        "await_ping_resp" => "The server stopped answering. The connection is being set up again.",
+        "io_ConnectionReset"
+        | "io_ConnectionAborted"
+        | "io_UnexpectedEof"
+        | "io_BrokenPipe"
+        | "io_NotConnected"
+        | "connection_aborted" => "The server closed the connection.",
+        kind if kind.starts_with("server_disconnect_") => {
+            "The server disconnected the application."
+        }
+        kind if kind.starts_with("conn_refused_") => "The server refused the sign-in.",
+        kind if kind.starts_with("tls_") => {
+            "The secure (TLS) connection to the server failed."
+        }
+        _ => "The connection to the server failed.",
+    }
+}
+
 /// The server was reached and refused the CONNECT itself: the credentials,
 /// or an ident it has no device for. Anything else is a link failure.
 pub(crate) fn is_refusal(e: &ConnectionError) -> bool {
@@ -341,7 +372,7 @@ const ADVICE_CERTIFICATE: &str =
 const ADVICE_CLOCK: &str =
     "Check the date and time of this computer. If they are correct, the certificate has to be renewed on the server.";
 /// The one failure switching TLS off answers: no TLS on the server port.
-const ADVICE_HANDSHAKE: &str =
+pub(super) const ADVICE_HANDSHAKE: &str =
     "If TLS is not enabled for this server port, switch TLS off in Settings.";
 const ADVICE_NO_ROOTS: &str =
     "Check the certificate store of the operating system: without trusted root certificates no server can be verified.";
@@ -363,8 +394,20 @@ fn tls_failure(e: &ConnectionError) -> Option<TlsFailureCause> {
     tls_failure_with(e, NO_SYSTEM_ROOTS.load(Ordering::Relaxed))
 }
 
+/// A failed TLS handshake as the user is told about it: the reason and what
+/// to do, the same wording a failed connection gets.
+pub(super) fn describe_tls_error(error: &rustls::Error) -> (String, &'static str) {
+    let failure = tls_failure_of(error, NO_SYSTEM_ROOTS.load(Ordering::Relaxed));
+    (failure.reason, failure.advice)
+}
+
 /// `tls_failure` for a given state of the system root certificates.
 fn tls_failure_with(e: &ConnectionError, no_system_roots: bool) -> Option<TlsFailureCause> {
+    Some(tls_failure_of(rustls_error(e)?, no_system_roots))
+}
+
+/// Classifies the rustls error of a failed handshake.
+fn tls_failure_of(error: &rustls::Error, no_system_roots: bool) -> TlsFailureCause {
     use rustls::CertificateError as C;
 
     let date = |time: &rustls::pki_types::UnixTime| {
@@ -374,15 +417,13 @@ fn tls_failure_with(e: &ConnectionError, no_system_roots: bool) -> Option<TlsFai
             .map(|t| t.format("%Y-%m-%d").to_string())
             .unwrap_or_else(|| "?".to_string())
     };
-    let failure = |kind, reason: String, advice| {
-        Some(TlsFailureCause {
-            kind,
-            reason,
-            advice,
-        })
+    let failure = |kind, reason: String, advice| TlsFailureCause {
+        kind,
+        reason,
+        advice,
     };
 
-    let certificate = match rustls_error(e)? {
+    let certificate = match error {
         rustls::Error::InvalidCertificate(certificate) => certificate,
         other => {
             return failure(
@@ -734,6 +775,39 @@ mod tests {
         ConnectionError::MqttState(StateError::Deserialization(
             rumqttc::v5::mqttbytes::Error::Io(std::io::Error::from(kind)),
         ))
+    }
+
+    #[test]
+    fn every_failure_kind_has_a_sentence_for_the_user() {
+        use std::io::ErrorKind as K;
+        let text = |e: &ConnectionError| failure_text(&classify_connection_error(e).0);
+        assert!(text(&io_error(K::ConnectionRefused)).starts_with("Nothing accepts connections"));
+        assert!(text(&io_error(K::TimedOut)).starts_with("The server did not answer in time"));
+        assert_eq!(
+            text(&state_io_error(K::ConnectionReset)),
+            "The server closed the connection."
+        );
+        assert_eq!(
+            text(&ConnectionError::MqttState(StateError::AwaitPingResp)),
+            "The server stopped answering. The connection is being set up again."
+        );
+        assert!(failure_text("dns_lookup_failed").starts_with("The server name could not"));
+        assert_eq!(
+            failure_text("server_disconnect_SessionTakenOver"),
+            "The server disconnected the application."
+        );
+        assert_eq!(
+            failure_text("conn_refused_NotAuthorized"),
+            "The server refused the sign-in."
+        );
+        assert_eq!(
+            failure_text("tls_certificate_expired"),
+            "The secure (TLS) connection to the server failed."
+        );
+        assert_eq!(
+            failure_text("unhandled"),
+            "The connection to the server failed."
+        );
     }
 
     #[test]

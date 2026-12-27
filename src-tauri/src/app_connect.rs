@@ -370,6 +370,14 @@ impl AppSession {
             // nothing about it any more.
             crate::global_app_handle::app_refusal_over();
         }
+        // The window names the reason next to "Disconnected", and when the
+        // next attempt comes.
+        let (kind, _) = crate::mqtt::classify_connection_error(&e);
+        crate::global_app_handle::app_link_failed(
+            &kind,
+            crate::mqtt::failure_text(&kind),
+            retry_in_secs,
+        );
         // One line per failed poll: kind + retry delay; full error details
         // only for genuinely unexpected failures.
         crate::mqtt::log_connection_failure(

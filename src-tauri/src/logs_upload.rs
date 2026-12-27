@@ -232,10 +232,38 @@ fn period_days(period: &str) -> Option<i64> {
 }
 
 /// Reads the log slice for the last `days` days and returns the zip file
-/// name and content. The current log is read first; when it does not reach
-/// back to the period start, the archived generation is prepended.
+/// name and content.
 fn collect_zipped_logs(days: i64, period: &str) -> Result<(String, Vec<u8>), String> {
     let cutoff = Local::now().naive_local() - Duration::days(days);
+
+    // Compress while filtering instead of collecting the whole plaintext slice
+    // first: the uncompressed window can be up to MAX_SLICE_BYTES, and holding
+    // it alongside the finished zip put roughly twice that in RAM at the peak.
+    // Deflating as we go keeps only the zip (log text compresses ~10-20x) plus
+    // one line of scratch.
+    let mut writer = start_zip().map_err(|e| format!("cannot start zip: {}", e))?;
+    let written = write_log_slice(cutoff, &mut writer)?;
+    if written == 0 {
+        return Err(format!("no log entries for the last {} day(s)", days));
+    }
+
+    let name = format!(
+        "tba_logs_{}_{}.zip",
+        Local::now().format("%Y%m%d_%H%M"),
+        period
+    );
+    let zipped = finish_zip(writer).map_err(|e| format!("cannot zip log data: {}", e))?;
+    Ok((name, zipped))
+}
+
+/// Writes the log lines at or after `cutoff` into `out` and returns how many
+/// bytes that was. The current log is read first; when it does not reach back
+/// to the cutoff, the archived generation is written ahead of it. Shared by
+/// the `fetch_logs` upload and the diagnostics archive (`diagnostics`).
+pub(crate) fn write_log_slice<W: Write>(
+    cutoff: NaiveDateTime,
+    out: &mut W,
+) -> Result<usize, String> {
     let (current_path, archived_path) = log_file_paths();
 
     // Snapshot both generations BEFORE any reading: the logger rotates
@@ -274,35 +302,18 @@ fn collect_zipped_logs(days: i64, period: &str) -> Result<(String, Vec<u8>), Str
     };
     let archive_needed = first_ts.is_none_or(|ts| ts > cutoff);
 
-    // Compress while filtering instead of collecting the whole plaintext slice
-    // first: the uncompressed window can be up to MAX_SLICE_BYTES, and holding
-    // it alongside the finished zip put roughly twice that in RAM at the peak.
-    // Deflating as we go keeps only the zip (log text compresses ~10-20x) plus
-    // one line of scratch.
-    let mut writer = start_zip().map_err(|e| format!("cannot start zip: {}", e))?;
     let mut written = 0usize;
-
     if archive_needed {
         if let Some(file) = archived_file {
-            written += filter_log_lines(BufReader::new(file), cutoff, &mut writer, written)
+            written += filter_log_lines(BufReader::new(file), cutoff, out, written)
                 .map_err(|e| format!("cannot read archived log file: {}", e))?;
         }
     }
     if let Some(file) = current_file {
-        written += filter_log_lines(BufReader::new(file), cutoff, &mut writer, written)
+        written += filter_log_lines(BufReader::new(file), cutoff, out, written)
             .map_err(|e| format!("cannot read log file: {}", e))?;
     }
-    if written == 0 {
-        return Err(format!("no log entries for the last {} day(s)", days));
-    }
-
-    let name = format!(
-        "tba_logs_{}_{}.zip",
-        Local::now().format("%Y%m%d_%H%M"),
-        period
-    );
-    let zipped = finish_zip(writer).map_err(|e| format!("cannot zip log data: {}", e))?;
-    Ok((name, zipped))
+    Ok(written)
 }
 
 /// Opens a log file, mapping "not found" to None — a missing generation

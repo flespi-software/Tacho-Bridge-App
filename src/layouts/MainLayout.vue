@@ -35,6 +35,15 @@
           <q-tooltip v-if="appRefused">
             The server is reachable, but it has no device for this application yet
           </q-tooltip>
+          <!-- Why the last attempt failed and when the next one comes: the
+               word "Disconnected" alone leaves the user guessing. -->
+          <q-tooltip v-else-if="!serverReached && linkFailure" max-width="320px">
+            <div>{{ linkFailure.text }}</div>
+            <div>{{ linkRetryLine }}</div>
+            <div class="app-connection__hint">
+              The log has the details: Settings, Diagnostics, Open log folder.
+            </div>
+          </q-tooltip>
         </span>
         <q-btn
           flat
@@ -60,7 +69,7 @@
 
 <script setup lang="ts">
 import { useQuasar } from 'quasar'
-import { ref, shallowRef, computed, onMounted, provide } from 'vue'
+import { ref, shallowRef, computed, onMounted, onUnmounted, provide, watch } from 'vue'
 import {
   useTauriListeners,
   APP_LINK,
@@ -79,6 +88,7 @@ import {
 } from '@/components/models'
 import { themeToDark } from '@/components/serverSettings'
 import { expiryWarnDays, parseExpiryWarnDays } from '@/components/expirySetting'
+import { isLinkFailure, retryLine, type LinkFailure } from '@/components/linkFailure'
 import { invoke } from '@tauri-apps/api/core'
 import ServerConfigDialog from '@/components/ServerConfigDialog.vue'
 import CredentialsPromptDialog from '@/components/CredentialsPromptDialog.vue'
@@ -144,6 +154,26 @@ const {
 // whether the server has a device for this application is told apart from it.
 const serverReached = computed(() => appConnected.value || appRefused.value)
 
+// The last failed attempt of the app connection, null once it is up. Its
+// countdown ticks only while there is a failure to count down from.
+const linkFailure = shallowRef<LinkFailure | null>(null)
+const linkClock = ref(Date.now())
+const linkRetryLine = computed(() =>
+  linkFailure.value ? retryLine(linkFailure.value, linkClock.value) : '',
+)
+let linkTimer: ReturnType<typeof setInterval> | undefined
+function stopLinkTimer(): void {
+  if (linkTimer !== undefined) clearInterval(linkTimer)
+  linkTimer = undefined
+}
+watch(linkFailure, (failure) => {
+  stopLinkTimer()
+  if (!failure) return
+  linkClock.value = Date.now()
+  linkTimer = setInterval(() => (linkClock.value = Date.now()), 1000)
+})
+onUnmounted(stopLinkTimer)
+
 function handleGlobalConfigServer(raw: unknown): void {
   if (!isGlobalConfigServerPayload(raw)) {
     console.warn('global-config-server: ignoring malformed payload', raw)
@@ -183,6 +213,9 @@ const listenersReady = Promise.all([
   on('app-connection-status', (raw) => {
     statusEventSeen = true
     appConnected.value = raw === true
+  }),
+  on('app-connection-failure', (raw) => {
+    linkFailure.value = isLinkFailure(raw) ? raw : null
   }),
   on('cards-sync-conflict', (raw) => {
     cardsSyncConflict.value = isCardsSyncConflict(raw) ? raw : null

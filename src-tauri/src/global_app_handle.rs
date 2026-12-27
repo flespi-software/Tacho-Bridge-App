@@ -275,6 +275,47 @@ pub fn app_emit_event(online: bool) {
         // Connected: whatever the server refused before is settled.
         clear_app_refused();
         clear_tls_failure();
+        clear_app_link_failure();
+    }
+}
+
+/// The last failed attempt of the app connection: why it failed and when the
+/// next one comes. The window shows it while the application is disconnected,
+/// so "Disconnected" is never the whole story.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LinkFailure {
+    /// Short stable kind, as in the log (`dns_lookup_failed`, `io_TimedOut`).
+    pub kind: String,
+    /// The same as a sentence for the user.
+    pub text: String,
+    /// Unix time of the failure, seconds.
+    pub at: u64,
+    /// Delay until the next attempt, counted from `at`.
+    pub retry_in_secs: u64,
+}
+
+// Cached like the status above, for the same replay.
+static APP_LINK_FAILURE: Mutex<Option<LinkFailure>> = Mutex::new(None);
+
+/// Tells the frontend why the app connection failed and when it is retried.
+pub fn app_link_failed(kind: &str, text: &str, retry_in_secs: u64) {
+    let _order = crate::lock(&APP_STATUS_ORDER);
+    let failure = LinkFailure {
+        kind: kind.to_string(),
+        text: text.to_string(),
+        at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .unwrap_or(0),
+        retry_in_secs,
+    };
+    *crate::lock(&APP_LINK_FAILURE) = Some(failure.clone());
+    emit_to_frontend("app-connection-failure", Some(failure));
+}
+
+fn clear_app_link_failure() {
+    if crate::lock(&APP_LINK_FAILURE).take().is_some() {
+        emit_to_frontend("app-connection-failure", None::<LinkFailure>);
     }
 }
 
@@ -334,6 +375,12 @@ pub fn station_problems() -> Vec<StationProblem> {
 /// Re-emits the problems in effect, for a freshly loaded webview.
 pub fn emit_current_station_problems() {
     emit_to_frontend("station-problems", station_problems());
+}
+
+/// The last failure of the app connection, `None` while it is up or was
+/// never tried.
+pub fn app_link_failure() -> Option<LinkFailure> {
+    crate::lock(&APP_LINK_FAILURE).clone()
 }
 
 fn clear_app_refused() {
@@ -425,6 +472,10 @@ pub fn emit_current_app_connection() {
     emit_to_frontend("app-connection-status", APP_ONLINE.load(Ordering::SeqCst));
     emit_to_frontend("app-connection-refused", lock_app_refused().clone());
     emit_to_frontend("tls-failure", crate::lock(&TLS_FAILURE).clone());
+    emit_to_frontend(
+        "app-connection-failure",
+        crate::lock(&APP_LINK_FAILURE).clone(),
+    );
 }
 
 /// The app connection for the station health: whether it is up, and whether

@@ -48,18 +48,39 @@
               <q-icon name="mdi-server-network" size="xs" />
             </template>
           </q-input>
-          <q-toggle
-            :model-value="tlsEnabled"
-            label="TLS"
-            dense
-            class="q-mt-sm"
-            @update:model-value="onTlsToggle"
-          >
-            <q-tooltip anchor="bottom middle" self="top middle" max-width="320px">
-              Encrypts every connection to the server, on any port. Switch it on when TLS is enabled
-              for the server port (the flespi channel TLS option), off otherwise.
-            </q-tooltip>
-          </q-toggle>
+          <div class="row items-center q-mt-sm">
+            <q-toggle :model-value="tlsEnabled" label="TLS" dense @update:model-value="onTlsToggle">
+              <q-tooltip anchor="bottom middle" self="top middle" max-width="320px">
+                Encrypts every connection to the server, on any port. Switch it on when TLS is
+                enabled for the server port (the flespi channel TLS option), off otherwise.
+              </q-tooltip>
+            </q-toggle>
+            <q-space />
+            <!-- Tests the address as typed, before it is saved: name, port, TLS. -->
+            <q-btn
+              outline
+              dense
+              no-caps
+              color="primary"
+              icon="mdi-lan-check"
+              label="Test connection"
+              :loading="probing"
+              :disable="!isHostValid"
+              @click="testConnection"
+            />
+          </div>
+          <div v-if="probe" class="app-probe" role="status">
+            <div
+              v-for="step in probe.steps"
+              :key="step.name"
+              class="app-probe__step"
+              :class="step.ok ? 'app-probe__step--ok' : 'app-probe__step--fail'"
+            >
+              <q-icon :name="step.ok ? 'mdi-check-circle' : 'mdi-close-circle'" size="16px" />
+              <span>{{ step.text }}</span>
+            </div>
+            <div v-if="probeNote" class="app-probe__note">{{ probeNote }}</div>
+          </div>
         </q-card-section>
 
         <q-separator inset />
@@ -266,6 +287,35 @@
               {{ debugLogActiveHint }}
             </div>
           </div>
+          <!-- Reachable without the server: "it does not connect" is the case
+               the server-side log fetch cannot help with. -->
+          <div class="row q-gutter-sm q-mt-xs">
+            <q-btn
+              outline
+              dense
+              no-caps
+              color="primary"
+              icon="mdi-folder-open-outline"
+              label="Open log folder"
+              @click="openLogFolder"
+            />
+            <q-btn
+              outline
+              dense
+              no-caps
+              color="grey-7"
+              icon="mdi-archive-arrow-down-outline"
+              label="Save diagnostics"
+              :loading="savingDiagnostics"
+              @click="saveDiagnostics"
+            >
+              <q-tooltip anchor="bottom middle" self="top middle" max-width="320px">
+                Saves one archive to send to support: a summary of this station, the configuration
+                without its password and the log of the last 7 days.
+              </q-tooltip>
+            </q-btn>
+          </div>
+          <div v-if="logDir" class="app-settings-dialog__path q-mt-sm">{{ logDir }}</div>
         </q-card-section>
       </div>
 
@@ -352,10 +402,17 @@
 
 <script setup lang="ts">
 import { useQuasar } from 'quasar'
-import { ref, computed, watch } from 'vue'
+import { ref, shallowRef, computed, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { notifyError, notifyWarn, notifySuccess, TOAST_SHORT } from '@/composables/notify'
+import { isProbeReport, probeConclusion, type ProbeReport } from '@/components/connectionTest'
 import { EXPIRY_WARN_DAYS_DEFAULT, expiryWarnOptions } from '@/components/expirySetting'
+import {
+  notifyError,
+  notifyWarn,
+  notifySuccess,
+  TOAST_LONG,
+  TOAST_SHORT,
+} from '@/composables/notify'
 import type { GlobalConfigServerPayload, ThemeMode } from '@/components/models'
 import { parseChangelog, type ChangelogSection } from '@/components/changelog'
 import {
@@ -422,6 +479,33 @@ function confirmTlsToggle() {
 }
 const isHostValid = computed(() => hostIsValid(hostValue.value))
 
+// Connection test of the address and TLS switch as they stand in the dialog.
+// Its result belongs to those values: changing either one clears it.
+const probe = shallowRef<ProbeReport | null>(null)
+const probing = ref(false)
+const probeNote = computed(() => (probe.value ? probeConclusion(probe.value) : ''))
+watch([hostValue, tlsEnabled], () => (probe.value = null))
+async function testConnection() {
+  if (probing.value || !isHostValid.value) return
+  const host = hostValue.value.trim()
+  const tls = tlsEnabled.value
+  probing.value = true
+  probe.value = null
+  try {
+    const report = await invoke<unknown>('test_connection', { host, tls })
+    // The fields may have been edited while the test ran: its result is
+    // about the values it was started with.
+    if (host !== hostValue.value.trim() || tls !== tlsEnabled.value) return
+    if (isProbeReport(report)) probe.value = report
+    else notifyError('The connection test returned no result')
+  } catch (error) {
+    console.error('Connection test failed:', error)
+    notifyError('The connection test failed', error)
+  } finally {
+    probing.value = false
+  }
+}
+
 // Server authentication. The fields show the pair in effect (the password
 // too, masked until the eye icon is clicked); the pair is sent to the
 // backend only when the user typed into it (`credentialsDirty`), otherwise
@@ -455,6 +539,41 @@ const debugLogDuration = ref(3600)
 const debugLogDirty = ref(false)
 // Shown next to the duration while a window is running: when it ends.
 const debugLogActiveHint = ref('')
+
+// The log folder and the diagnostics archive. The folder is named in the
+// dialog too, so it can be found by hand when the file manager does not open.
+const logDir = ref('')
+const savingDiagnostics = ref(false)
+async function refreshLogDir() {
+  try {
+    logDir.value = await invoke<string>('get_log_dir')
+  } catch (error) {
+    console.error('Failed to read the log folder:', error)
+  }
+}
+async function openLogFolder() {
+  try {
+    await invoke('open_log_dir')
+  } catch (error) {
+    console.error('Failed to open the log folder:', error)
+    notifyError(`Could not open the folder ${logDir.value}`, error, TOAST_LONG)
+  }
+}
+async function saveDiagnostics() {
+  if (savingDiagnostics.value) return
+  savingDiagnostics.value = true
+  try {
+    const path = await invoke<string>('save_diagnostics')
+    notifySuccess(`Diagnostics saved: ${path}`, TOAST_LONG)
+    // Shows where the archive is; it is saved whether the folder opens or not.
+    invoke('open_log_dir').catch((error) => console.error('Failed to open the log folder:', error))
+  } catch (error) {
+    console.error('Failed to save diagnostics:', error)
+    notifyError('Failed to save diagnostics', error, TOAST_LONG)
+  } finally {
+    savingDiagnostics.value = false
+  }
+}
 
 // Update channel: off = stable releases only (default), on = pre-releases too.
 const betaUpdates = ref(false)
@@ -511,6 +630,7 @@ watch(
     // effect is the truth, or a later Save would send the stale one back.
     themeMode.value = darkToTheme($q.dark.mode)
     void refreshAutostartState()
+    void refreshLogDir()
   },
 )
 

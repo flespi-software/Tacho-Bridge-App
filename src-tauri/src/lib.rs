@@ -9,6 +9,7 @@ mod commands_settings; // Settings reporting to the server.
 mod config; // Configuration handling.
 mod credentials; // MQTT credentials: settings/prompt command and the set_credentials server command.
 mod debug_log; // Extended debug log switched by the server (debug_log command).
+mod diagnostics; // Log folder and diagnostics archive reached from the settings dialog.
 mod global_app_handle; // Global access to app state and emitters.
 mod headless; // Windowless run: the backend alone, without Tauri.
 mod health; // Station health for the tray, the OS notifications and the server report.
@@ -564,7 +565,11 @@ pub fn run() {
             com_port::blink_rack_slot,  // blink a rack slot from the slot grid
             com_port::stop_blink_rack_slot,
             shutdown::get_shutdown_state,
-            quit_app, // leave the window of a second instance
+            diagnostics::get_log_dir,      // where the log files are
+            diagnostics::open_log_dir,     // show that folder in the file manager
+            diagnostics::save_diagnostics, // summary + config + recent log as one archive
+            diagnostics::test_connection,  // name, port and TLS of a server address
+            quit_app,                      // leave the window of a second instance
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
