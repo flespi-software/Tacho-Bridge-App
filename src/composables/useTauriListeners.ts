@@ -17,6 +17,10 @@ export interface AppLink {
   /** The server refuses the connection: no device for the ident, or the credentials. */
   refused: Ref<boolean>
   ident: Ref<string>
+  /** The configured server address; empty on a new installation. */
+  host: Ref<string>
+  /** Opens the settings dialog, for the steps of the setup checklist. */
+  openSettings: () => void
 }
 export const APP_LINK: InjectionKey<AppLink> = Symbol('appLink')
 

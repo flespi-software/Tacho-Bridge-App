@@ -122,6 +122,12 @@
             </div>
           </div>
         </div>
+        <SetupChecklist
+          v-if="setupShown"
+          :steps="setupList"
+          @hide="finishSetup()"
+          @settings="appLink?.openSettings()"
+        />
         <!-- v-show rather than v-if: a group hidden by a filter keeps its
              rack scan timer instead of restarting it on the way back. -->
         <CardGroup
@@ -209,8 +215,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, inject, onUnmounted, reactive, ref, watch } from 'vue'
 import CardGroup from './CardGroup.vue'
+import SetupChecklist from './SetupChecklist.vue'
 import CardNumberInput from './CardNumberInput.vue'
 import type { RackState, Reader, SmartCard, StationProblem } from './models'
 import {
@@ -229,7 +236,9 @@ import {
   type StatusFilter,
 } from './cardBoard'
 import { plural } from './plural'
+import { looksNew, setupComplete, setupSteps, type SetupFacts } from './setupSteps'
 import { readStored, writeStored } from './storage'
+import { APP_LINK } from '@/composables/useTauriListeners'
 import { notifyError, notifySuccess, TOAST_SHORT } from '@/composables/notify'
 import { copyToClipboard } from 'quasar'
 
@@ -394,6 +403,52 @@ const totalLine = computed(() => {
   if (props.racks.length) parts.push(plural(props.racks.length, 'rack'))
   parts.push(plural(props.readers.length, 'reader'))
   return parts.join(' · ')
+})
+
+// First-run checklist. Offered to a station that looks new once the state
+// replayed on load has landed, kept until its last step is done or it is
+// hidden, and never shown again after that (a view preference of this
+// machine). A station set up before this version is settled without a look.
+const SETUP_DONE_KEY = 'tba.setupDone'
+const SETUP_SETTLE_MS = 3000
+const appLink = inject(APP_LINK, null)
+const setupDone = ref(readStored(SETUP_DONE_KEY) === 'true')
+const setupOffered = ref(false)
+const setupSettled = ref(false)
+const setupTimer = setTimeout(() => (setupSettled.value = true), SETUP_SETTLE_MS)
+onUnmounted(() => clearTimeout(setupTimer))
+
+const setupFacts = computed<SetupFacts>(() => {
+  const entries = groups.value.flatMap((g) => g.entries)
+  return {
+    hostSet: (appLink?.host.value ?? '').trim() !== '',
+    ident: appLink?.ident.value ?? '',
+    connected: appLink?.connected.value ?? false,
+    refused: appLink?.refused.value ?? false,
+    hardware: props.readers.length + props.racks.filter((r) => r.connected).length,
+    cardsConfigured: Object.keys(props.cards).length,
+    cardsInserted: entries.filter((e) => e.number && e.status !== 'absent').length,
+    cardsUnknown: entries.filter((e) => e.status === 'unlinked' && e.iccid).length,
+    cardsOnline: entries.filter((e) => e.status === 'online' || e.status === 'active').length,
+  }
+})
+const setupList = computed(() => setupSteps(setupFacts.value))
+const setupShown = computed(() => appLink !== null && setupOffered.value && !setupDone.value)
+
+function finishSetup(message?: string): void {
+  setupDone.value = true
+  writeStored(SETUP_DONE_KEY, 'true')
+  if (message) notifySuccess(message, TOAST_SHORT)
+}
+
+watch([setupSettled, setupFacts], () => {
+  if (!setupSettled.value || setupDone.value || appLink === null) return
+  if (!setupOffered.value) {
+    if (looksNew(setupFacts.value)) setupOffered.value = true
+    else finishSetup()
+    return
+  }
+  if (setupComplete(setupList.value)) finishSetup('Setup complete: a card is online')
 })
 
 function copyFix(command: string): void {

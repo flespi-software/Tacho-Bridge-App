@@ -208,6 +208,22 @@
             class="q-mb-md"
             style="max-width: 320px"
           />
+          <!-- The close button only hides the window: the way out is named here. -->
+          <div class="row items-center no-wrap q-gutter-x-sm">
+            <div class="col text-caption text-grey-7">
+              Closing the window keeps the application running in the tray, so the cards stay
+              online.
+            </div>
+            <q-btn
+              outline
+              dense
+              no-caps
+              color="negative"
+              icon="mdi-power"
+              label="Quit"
+              @click="quitApp"
+            />
+          </div>
         </q-card-section>
 
         <q-separator inset />
@@ -320,6 +336,10 @@
       </div>
 
       <q-card-actions align="right" class="app-settings-dialog__actions">
+        <!-- Two settings do not wait for Save: said here, next to the button. -->
+        <div class="app-settings-dialog__note">
+          The theme and the launch at startup apply at once. Everything else applies on Save.
+        </div>
         <q-btn flat no-caps label="Cancel" class="app-dialog-cancel" v-close-popup />
         <!-- No v-close-popup: the dialog closes from saveServerConfig only after
              the settings are confirmed persisted; on failure it stays open so
@@ -539,6 +559,15 @@ const debugLogDuration = ref(3600)
 const debugLogDirty = ref(false)
 // Shown next to the duration while a window is running: when it ends.
 const debugLogActiveHint = ref('')
+
+// Quits through the regular exit path: the racks are released and the server
+// connections closed, with the progress shown by the layout.
+function quitApp() {
+  invoke('quit_app').catch((error: unknown) => {
+    console.error('quit_app failed:', error)
+    notifyError('Could not quit the application', error)
+  })
+}
 
 // The log folder and the diagnostics archive. The folder is named in the
 // dialog too, so it can be found by hand when the file manager does not open.

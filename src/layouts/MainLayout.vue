@@ -229,7 +229,13 @@ const listenersReady = Promise.all([
   }),
 ]).then(() => undefined)
 provide(LAYOUT_LISTENERS_READY, listenersReady)
-provide(APP_LINK, { connected: appConnected, refused: appRefused, ident: serverIdent })
+provide(APP_LINK, {
+  connected: appConnected,
+  refused: appRefused,
+  ident: serverIdent,
+  host: serverHost,
+  openSettings: () => (configOpen.value = true),
+})
 
 onMounted(async () => {
   await listenersReady
