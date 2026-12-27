@@ -441,3 +441,14 @@ All notable changes to this project will be documented in this file.
 🛠 Fixes
 
 - Fixed a config.yaml with broken syntax giving the application a new identity, a card list and an access warning left stale after the configuration was recovered by a settings save, a closing reader card session still running requests on its card, the rack scan indicator missing when the server connection came up later, and ICCIDs that differ only by letter case being treated as different cards. A refused rack slot release is now logged with its reason, saving the same server address or credentials no longer rewrites config.yaml, and the window and backend code is covered by more unit tests.
+
+### [0.8.5-beta.2] - 2026-12-27
+
+🆕 Features / Improvements
+
+- Added the history of the last 10 authentications of a card with the reason of a failure, a warning when a card reports another number than the one it is configured under, an Unlink button that frees the physical card and keeps the entry, a Blink slot button in the row of a rack card and a setting for how long before its expiry a card is marked.
+- Added a message in the card list on Linux when the smart card service is not running or refuses the application, or when the user has no access to the serial port of a card rack, with the command that fixes it.
+- Added the state of the station to the tray icon: a badge when something needs attention, and the server connection and the cards in the tray menu and the tooltip. System notifications tell when the server connection or a card rack is lost, a card authentication fails or a card is about to expire, and can be switched off in Settings. The settings report to the server now carries the same counters.
+- Added what a Linux service needs: the TBA_DIR variable names the folder of the configuration and the log, and the repository holds a systemd unit, polkit rules for the smart card service and a udev rule for the card rack. A headless run now looks up newer versions and reports them to the server, as the window application does.
+- Added the reason of a failed server connection and the time of the next attempt to the Disconnected status, a Test connection button in Settings that checks the server name, the port and TLS before the address is saved, and Open log folder and Save diagnostics buttons that work without a server connection.
+- Added a getting started checklist for a new installation that follows what is still missing before a card is online, and a Quit button in Settings. The README now describes the first start, the card list, running in the background and what to do when something does not work.
