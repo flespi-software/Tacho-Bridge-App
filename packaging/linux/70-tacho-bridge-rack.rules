@@ -1,0 +1,15 @@
+# Card rack (Lisle Design "Smart Card Rack", an FTDI serial device): lets the
+# user of the active desktop session open its serial port. Without this rule
+# the port belongs to the group dialout, and a user outside the group cannot
+# use the rack (the application then reports "no access to the port").
+#
+# Installed by the .deb package. By hand:
+#   sudo install -m 0644 70-tacho-bridge-rack.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=tty
+#
+# The number has to stay below 73: that is where udev applies "uaccess".
+# A service has no desktop session: it gets the port through its group
+# (SupplementaryGroups=dialout in tacho-bridge.service).
+# Matched by the strings of the rack, as the application does: the USB ids
+# belong to its serial chip and are shared with unrelated adapters.
+SUBSYSTEM=="tty", ATTRS{manufacturer}=="*[Ll]isle*", ATTRS{product}=="Smart Card Rack", TAG+="uaccess"

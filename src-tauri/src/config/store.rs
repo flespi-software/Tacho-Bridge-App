@@ -5,7 +5,6 @@
 //! temp file half-written.
 
 // ───── Std Lib ─────
-use std::env;
 use std::fs;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -22,32 +21,18 @@ pub(super) fn get_config_path() -> io::Result<PathBuf> {
     Ok(config_path)
 }
 
-/// The app folder (`~/Documents/tba`), created if it does not exist yet.
+/// The app folder (`app_paths`: `~/Documents/tba`, or the folder `TBA_DIR`
+/// names), created if it does not exist yet.
 pub fn app_dir() -> io::Result<PathBuf> {
-    let mut config_path = PathBuf::new();
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    let home_dir = env::var("HOME");
-
-    #[cfg(target_os = "windows")]
-    let home_dir = env::var("USERPROFILE");
-
-    match &home_dir {
-        Ok(home) => {
-            log::debug!("Home directory found: {}", home);
-            config_path.push(home);
-        }
-        Err(e) => {
-            log::error!("Failed to get home directory environment variable: {}", e);
-            return Err(io::Error::other(
-                "Failed to get home directory environment variable",
-            ));
-        }
+    // Without a home folder there is no place the configuration could be
+    // found again on the next start: an error, retried like any other.
+    if crate::app_paths::origin() == crate::app_paths::Origin::Fallback {
+        log::error!("Failed to get home directory environment variable");
+        return Err(io::Error::other(
+            "Failed to get home directory environment variable",
+        ));
     }
-
-    config_path.push("Documents");
-    config_path.push("tba");
-
+    let config_path = crate::app_paths::dir();
     log::debug!("Config directory path resolved to: {:?}", config_path);
 
     if let Err(e) = fs::create_dir_all(&config_path) {

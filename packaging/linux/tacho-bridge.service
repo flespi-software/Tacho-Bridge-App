@@ -1,0 +1,45 @@
+# Tacho Bridge as a system service: the headless run, started at boot.
+#
+# Install:
+#   sudo useradd --system --home-dir /var/lib/tba --shell /usr/sbin/nologin tba
+#   sudo install -m 0755 tba_<version>_<arch>.AppImage /opt/tacho-bridge/tba.AppImage
+#   sudo install -m 0644 tacho-bridge.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now tacho-bridge
+#
+# Card readers need the smart card service to accept the service user: see
+# the polkit files next to this one. A card rack needs the serial port group
+# (SupplementaryGroups below).
+#
+# The configuration is /var/lib/tba/config.yaml: place it there before the
+# first start (server address, authentication), or let the first start
+# create it and read the application ident from the log.
+
+[Unit]
+Description=Tacho Bridge (headless)
+Documentation=https://github.com/flespi-software/Tacho-Bridge-App
+Wants=network-online.target pcscd.socket
+After=network-online.target pcscd.socket
+
+[Service]
+Type=simple
+User=tba
+Group=tba
+# The serial port of a card rack belongs to this group on Debian and Ubuntu
+# (uucp on Arch).
+SupplementaryGroups=dialout
+# Configuration, log and instance lock: /var/lib/tba, created by systemd.
+StateDirectory=tba
+Environment=TBA_DIR=/var/lib/tba
+# An AppImage mounts itself with FUSE. Without FUSE on the machine, uncomment:
+#Environment=APPIMAGE_EXTRACT_AND_RUN=1
+ExecStart=/opt/tacho-bridge/tba.AppImage --headless
+Restart=always
+RestartSec=10
+# On SIGTERM the application releases the racks and closes the server
+# connections before it exits.
+KillSignal=SIGTERM
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

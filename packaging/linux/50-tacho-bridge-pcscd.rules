@@ -1,0 +1,18 @@
+// Lets the Tacho Bridge service user reach the smart card service (pcscd).
+// By default pcscd accepts an active local desktop session only, so a
+// service is refused (the application then reports "pcscd refuses this
+// application").
+//
+// For polkit 0.106 and newer (Debian 12, Ubuntu 23.10 and newer):
+//   sudo install -m 0644 50-tacho-bridge-pcscd.rules /etc/polkit-1/rules.d/
+//
+// Change "tba" when the service runs under another user.
+polkit.addRule(function (action, subject) {
+  if (
+    (action.id == "org.debian.pcsc-lite.access_pcsc" ||
+      action.id == "org.debian.pcsc-lite.access_card") &&
+    subject.user == "tba"
+  ) {
+    return polkit.Result.YES;
+  }
+});

@@ -112,7 +112,12 @@ pub fn is_initialized() -> bool {
 pub fn emit_access_warning() {
     let path = get_config_path()
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "~/Documents/tba/config.yaml".to_string());
+        .unwrap_or_else(|_| {
+            crate::app_paths::dir()
+                .join("config.yaml")
+                .display()
+                .to_string()
+        });
     crate::global_app_handle::emit_notification_event(
         "global-notification",
         crate::global_app_handle::NotificationPayload {

@@ -24,6 +24,7 @@ mod topics;
 pub use activity::{seconds_since_card_activity, touch_card_activity, wait_while, CARD_QUIET_SECS};
 pub(crate) use card_session::card_io;
 pub use card_session::ensure_connection;
+pub(crate) use client::tls_client_config;
 pub(crate) use client::{
     build_mqtt_client, is_closed_by_server, is_refusal, log_connection_failure, poll_bounded,
     report_app_refused, Link,

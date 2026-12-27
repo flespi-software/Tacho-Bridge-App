@@ -30,6 +30,11 @@ pub fn set_headless() {
     HEADLESS.store(true, Ordering::Relaxed);
 }
 
+/// Whether this is a headless run: no window, no tray, no updater.
+pub fn is_headless() -> bool {
+    HEADLESS.load(Ordering::Relaxed)
+}
+
 // initialize the global app handle
 pub fn set_app_handle(handle: AppHandle) {
     *lock_handle() = Some(handle);

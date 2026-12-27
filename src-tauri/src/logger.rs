@@ -214,35 +214,11 @@ fn emit_access_warning() {
     );
 }
 
-/// The directory the log belongs in: `~/Documents/tba`.
+/// The directory the log belongs in: the application folder (`app_paths`),
+/// next to the configuration. Without a home folder it is a folder under the
+/// working directory, so the app still starts and keeps a log.
 fn preferred_log_dir() -> PathBuf {
-    let mut log_path = PathBuf::new();
-
-    // Resolve the home directory without panicking if the env var is missing —
-    // fall back to the current working directory so the app still starts and
-    // we just lose persistent logging.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let home_var = "HOME";
-    #[cfg(target_os = "windows")]
-    let home_var = "USERPROFILE";
-
-    match env::var(home_var) {
-        Ok(home) => {
-            log_path.push(home);
-            log_path.push("Documents");
-            log_path.push("tba");
-        }
-        Err(e) => {
-            eprintln!(
-                "Failed to read {} env var ({}). Logging to current directory.",
-                home_var, e
-            );
-            log_path.push(".");
-            log_path.push("tba-logs");
-        }
-    }
-
-    log_path
+    crate::app_paths::dir()
 }
 
 /// Returns the current and archived log file paths (log.txt, log.1.txt).
@@ -757,13 +733,13 @@ fn install_panic_hook() {
 ///
 /// # Platform-specific behavior
 ///
-/// * On macOS, the log file is created in the `~/Documents/tba` directory.
-/// * On Windows, the log file is created in the `%USERPROFILE%\Documents\tba` directory.
+/// The log file is created in the application folder (`app_paths`):
+/// `~/Documents/tba`, or the folder `TBA_DIR` names.
 pub fn setup_logging() {
     install_panic_hook();
 
     // A log directory that cannot be written (permissions, a read-only or
-    // not-yet-synced Documents folder) must not leave the app with no log at
+    // not-yet-synced folder) must not leave the app with no log at
     // all — that is exactly when diagnostics are needed. Fall back to the
     // temp dir and tell the user.
     let preferred = preferred_log_dir();

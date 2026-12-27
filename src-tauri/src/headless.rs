@@ -9,7 +9,13 @@
 //!
 //! Left out, because they live in the window application: the interface, the
 //! credentials prompt, launch at login and self-update. Configuration comes
-//! from `config.yaml` and from the server commands.
+//! from `config.yaml` and from the server commands. A newer version is not
+//! installed but it is noticed: the run reads the release manifest of its
+//! channel and reports the version to the server (`update_state`).
+//!
+//! A service has no home folder worth using: `TBA_DIR` names the folder of
+//! the configuration and the log (`app_paths`). `packaging/linux` holds a
+//! systemd unit that sets it.
 //!
 //! A headless instance and a window instance must not run at the same time:
 //! the rack COM port is exclusive and two MQTT clients with one id keep

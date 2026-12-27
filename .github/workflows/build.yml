@@ -352,14 +352,17 @@ jobs:
       # release. The backend alone (`--headless`, no display needed) must load
       # its libraries and keep running until it is asked to stop. A fresh
       # configuration has no server address, so nothing connects anywhere.
+      # TBA_DIR names the folder of the configuration and the log, so the
+      # test does not depend on the home folder of the runner.
       - name: Smoke-test the AppImage
         working-directory: src-tauri/target/release/bundle/appimage
         run: |
           set -uo pipefail
           app=$(ls *.AppImage)
           status=0
-          timeout --kill-after=30 20 "./$app" --appimage-extract-and-run --headless || status=$?
-          log="$HOME/Documents/tba/log.txt"
+          data=$(mktemp -d)
+          TBA_DIR="$data" timeout --kill-after=30 20 "./$app" --appimage-extract-and-run --headless || status=$?
+          log="$data/log.txt"
           # 124: still running when the timeout asked it to stop, as it should.
           if [ "$status" -ne 124 ] || ! grep -q "\[HEADLESS\] status=started" "$log"; then
             case "$status" in

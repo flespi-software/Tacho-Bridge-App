@@ -1,0 +1,12 @@
+# Lets the Tacho Bridge service user reach the smart card service (pcscd).
+# The same rule as 50-tacho-bridge-pcscd.rules, for polkit 0.105
+# (Ubuntu 22.04):
+#   sudo install -m 0644 50-tacho-bridge-pcscd.pkla /etc/polkit-1/localauthority/50-local.d/
+#
+# Change "tba" when the service runs under another user.
+[Tacho Bridge: access to the smart card service]
+Identity=unix-user:tba
+Action=org.debian.pcsc-lite.access_pcsc;org.debian.pcsc-lite.access_card
+ResultAny=yes
+ResultInactive=yes
+ResultActive=yes

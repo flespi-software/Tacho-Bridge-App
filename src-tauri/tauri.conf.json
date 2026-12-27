@@ -54,6 +54,17 @@
       "signingIdentity": "@env:APPLE_IDENTITY",
       "providerShortName": "@env:APPLE_TEAM_ID",
       "entitlements": "entitlements.plist"
+    },
+    "linux": {
+      "deb": {
+        "depends": ["pcscd", "libpcsclite1", "libccid"],
+        "files": {
+          "/usr/lib/udev/rules.d/70-tacho-bridge-rack.rules": "../packaging/linux/70-tacho-bridge-rack.rules",
+          "/usr/share/doc/tba/tacho-bridge.service": "../packaging/linux/tacho-bridge.service",
+          "/usr/share/doc/tba/50-tacho-bridge-pcscd.rules": "../packaging/linux/50-tacho-bridge-pcscd.rules",
+          "/usr/share/doc/tba/50-tacho-bridge-pcscd.pkla": "../packaging/linux/50-tacho-bridge-pcscd.pkla"
+        }
+      }
     }
   }
 }

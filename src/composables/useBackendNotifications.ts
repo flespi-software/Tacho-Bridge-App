@@ -22,7 +22,7 @@ export interface BackendNotificationsOptions {
 
 // Shown when the backend sends no text of its own.
 const ACCESS_NOTIFICATION_TEXT =
-  'The application cannot read its configuration in ~/Documents/tba yet and keeps retrying. If this lasts, check the access rights of the folder, or rename it (for example to tba1) and restart the application.'
+  'The application cannot read its configuration yet and keeps retrying. If this lasts, check the access rights of its folder (Settings, Diagnostics, Open log folder), or rename the folder and restart the application.'
 
 /**
  * Surfaces what the backend reports outside the card list: the

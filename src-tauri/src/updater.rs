@@ -222,6 +222,7 @@ async fn perform_check(
                 });
                 already_announced
             };
+            crate::update_state::set_available(Some(version.clone()));
             // The toast is sticky with its own Install button: announcing the
             // same version again on every hourly or manual check would stack
             // duplicates on screen.
@@ -245,6 +246,7 @@ async fn perform_check(
             // install a build the user opted out of. Not after a check of an
             // unsaved channel: it says nothing about the saved one.
             if !preview {
+                crate::update_state::set_available(None);
                 if let Some(stale) = PENDING_UPDATE.lock().await.take() {
                     log::info!(
                         "{TAG} phase=check status=dropped_stale_pending version={} parked_channel={}",
@@ -617,6 +619,7 @@ async fn install_parked(app: &AppHandle, unattended: bool) -> Result<(), Install
     // Installed successfully — drop it so the restarted app does not find a
     // stale entry for the version it is now running.
     *PENDING_UPDATE.lock().await = None;
+    crate::update_state::set_available(None);
 
     log::info!("{TAG} phase=install status=installed action=restart");
     // `request_restart` goes through the regular exit path on the main

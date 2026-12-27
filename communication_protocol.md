@@ -527,7 +527,26 @@ the format:
   "debug_log": {"enabled": false, "until": 0},
   "server": {"host": "mqtt.flespi.io:8883"},
   "authentication": {"enabled": false, "username": "", "saved": false},
-  "sync": {"rev": 0, "hash": "e3b0..."}
+  "sync": {"rev": 0, "hash": "e3b0..."},
+  "health": {
+    "readers": 2,
+    "racks": {"total": 1, "connected": 1},
+    "cards": {
+      "configured": 14, "inserted": 12, "online": 12, "unknown": 1,
+      "unserved": 0, "expiring": 1, "expired": 0, "auth_failed": 0,
+      "wrong_number": 0
+    },
+    "slot_errors": 0,
+    "problems": [],
+    "attention": 1,
+    "expiry_warn_days": 30
+  },
+  "update": {
+    "available": "0.8.6",
+    "channel": "stable",
+    "self_update": true,
+    "auto_install": false
+  }
 }
 ```
 
@@ -541,7 +560,52 @@ the format:
 - `authentication` — the switch, the username in effect and whether the pair
   is saved in config.yaml; the password is never reported. The current value
   of the "Authentication" server setting (its `credentials` group: `enabled`,
-  `username`, `save`; an anonymous state carries `enabled` only).
+  `username`, `save`; an anonymous state carries `enabled` only);
+- `health` — since 0.8.5, the station as the application sees it at the moment
+  of the report, counters only. It is what the server cannot see from its side
+  of the connections:
+  - `readers` — smart card readers PC/SC reports;
+  - `racks` — card racks seen in this run (`total`) and those connected now;
+  - `cards.configured` — cards in the configuration;
+  - `cards.inserted` — configured cards that sit in a reader or a rack;
+  - `cards.online` — inserted cards whose connection is up and served;
+  - `cards.unknown` — inserted cards the configuration does not know (not
+    linked to a card number), so they have no connection at all;
+  - `cards.unserved` — inserted cards the server refused (`not_registered`,
+    `wrong_device_type`);
+  - `cards.expiring` / `cards.expired` — inserted cards expiring within
+    `expiry_warn_days` days / already expired;
+  - `cards.auth_failed` — inserted cards whose last authentication failed;
+  - `cards.wrong_number` — inserted cards that report another card number
+    (`cardNumber` of EF_Identification, seen during an authentication) than
+    the one they are configured under;
+  - `slot_errors` — rack slots in error;
+  - `problems` — what on the computer itself keeps readers or a rack port
+    from working, as a list of kinds: `pcsc_not_running` (Linux: the pcscd
+    service is not running), `pcsc_denied` (the PC/SC service refuses the
+    application), `port_denied` (Linux: the user has no access to the serial
+    port of a rack). Empty when there is none;
+  - `attention` — cards and slots that need a look, each counted once (the
+    "Attention" filter of the window);
+  - `expiry_warn_days` — how many days before its expiry a card counts as
+    expiring: a setting of the station (`expiry_warn_days` of config.yaml,
+    1 to 365), 30 unless changed.
+
+  The report at connect time is taken before the card connections of this
+  run are up, so `cards.online` is low there; a `get_settings` later returns
+  the settled values. The application does not publish the report again on
+  its own when the counters change.
+- `update` (since 0.8.5) — the newer version the station knows of:
+  - `available` — the version found on its update channel, `null` when it
+    runs the newest one or has not checked yet (the window application checks
+    at start and hourly, a headless run two minutes after the start and every
+    six hours);
+  - `channel` — `stable` or `beta`;
+  - `self_update` — `true` for the window application, which can install the
+    version itself. `false` for a headless run: it only reports the version,
+    the program is replaced by whoever installed it;
+  - `auto_install` — whether the window application installs updates
+    unattended (always `false` for a headless run).
 
 The same object answers the `get_settings` command:
 

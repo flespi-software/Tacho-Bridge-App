@@ -1,6 +1,7 @@
 // ───── Modules ─────
 mod apdu_sniffer; // Passive sniffer for plaintext EF data in proxied APDUs.
 mod app_connect; // Application connection to the MQTT broker.
+mod app_paths; // Where the configuration, the log and the instance lock are kept.
 mod backoff; // Shared exponential reconnect backoff.
 mod cards_sync; // Card list synchronization with the server.
 mod com_port; // Card rack over the COM (serial) port.
@@ -19,6 +20,7 @@ mod server_address; // Server address change pushed by the server (set_server co
 mod shutdown; // Exit preparation and progress, without blocking the UI.
 mod smart_card; // PCSC module for smart card operations.
 mod tray; // System tray icon: menu and the station health at a glance.
+mod update_state; // The newer version the station knows of; the headless release check.
 mod updater; // Self-update from GitHub releases.
 
 // ───── External Crates ─────
@@ -155,6 +157,11 @@ fn install_shutdown_signals(app: tauri::AppHandle) {
 fn initialize_backend(app_handle: Option<tauri::AppHandle>) {
     // Initialize logging (fern). Must be first so everything below logs.
     logger::setup_logging();
+    log::info!(
+        "[PATHS] dir={} origin={}",
+        app_paths::dir().display(),
+        app_paths::origin().as_str()
+    );
     instance::log_claim();
 
     // Read config.yaml (or create the default) and fill the runtime cache.
@@ -197,6 +204,9 @@ fn initialize_backend(app_handle: Option<tauri::AppHandle>) {
     supervise("rack_connection", com_port::rack_connection);
 
     let Some(app_handle) = app_handle else {
+        // Headless: no updater. The run still finds out that a newer version
+        // exists and reports it to the server.
+        supervise("update_check_loop", update_state::headless_check_loop);
         return;
     };
 

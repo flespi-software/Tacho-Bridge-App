@@ -259,13 +259,27 @@ fn tls_transport() -> rumqttc::Transport {
     static TRANSPORT: OnceLock<rumqttc::Transport> = OnceLock::new();
     TRANSPORT
         .get_or_init(|| {
+            rumqttc::Transport::tls_with_config(rumqttc::TlsConfiguration::Rustls(
+                tls_client_config(),
+            ))
+        })
+        .clone()
+}
+
+/// The TLS client settings of every connection, the connection test
+/// (`probe`) included: what the test accepts is what a connection accepts.
+pub(crate) fn tls_client_config() -> Arc<rustls::ClientConfig> {
+    static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
             let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-            let config = rustls::ClientConfig::builder_with_provider(provider)
-                .with_safe_default_protocol_versions()
-                .expect("aws-lc-rs supports the default TLS versions")
-                .with_root_certificates(system_root_certificates())
-                .with_no_client_auth();
-            rumqttc::Transport::tls_with_config(rumqttc::TlsConfiguration::Rustls(Arc::new(config)))
+            Arc::new(
+                rustls::ClientConfig::builder_with_provider(provider)
+                    .with_safe_default_protocol_versions()
+                    .expect("aws-lc-rs supports the default TLS versions")
+                    .with_root_certificates(system_root_certificates())
+                    .with_no_client_auth(),
+            )
         })
         .clone()
 }

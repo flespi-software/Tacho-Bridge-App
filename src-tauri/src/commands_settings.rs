@@ -18,7 +18,9 @@
 //! — the state of the extended debug log, `server` — the address in use,
 //! `authentication` — the switch, username and whether the pair is saved,
 //! never the password, `sync` — the state of the card list synchronization,
-//! see `cards_sync`), so more settings can be reported later without
+//! see `cards_sync`, `health` — the readers, racks and cards as the station
+//! sees them, see `health`, `update` — the newer version the station knows
+//! of, see `update_state`), so more settings can be reported later without
 //! changing the topic or the format. The same object answers the
 //! `get_settings` command on `settings/<request_id>/done`.
 
@@ -187,6 +189,7 @@ fn settings_report_payload() -> String {
         },
         "sync": crate::cards_sync::report_json(),
         "health": crate::health::report_json(),
+        "update": crate::update_state::report_json(),
     })
     .to_string()
 }
@@ -274,5 +277,9 @@ mod tests {
         assert!(health["racks"]["connected"].is_u64());
         assert!(health["cards"]["inserted"].is_u64());
         assert!(health["attention"].is_u64());
+        let update = &report["update"];
+        assert!(update["available"].is_null() || update["available"].is_string());
+        assert!(update["channel"].is_string());
+        assert_eq!(update["self_update"], true);
     }
 }
