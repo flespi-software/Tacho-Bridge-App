@@ -367,6 +367,9 @@ pub(super) fn find_racks() -> Option<Vec<RackInfo>> {
     // Busy notices only survive for ports still matched: a device that left
     // the bus notifies again on its next busy episode.
     super::lock(&BUSY_PORT_NOTICES).retain(|p| racks.iter().any(|r| r.port_name == *p));
+    crate::global_app_handle::retain_station_problems(PORT_SOURCE_PREFIX, |port| {
+        racks.iter().any(|r| r.port_name == port)
+    });
     super::lock(&OPEN_FAILURES).retain(|(p, _, _)| racks.iter().any(|r| r.port_name == *p));
 
     Some(racks)
@@ -621,6 +624,7 @@ pub(super) fn open_rack(rack: &RackInfo) -> Option<Box<dyn serialport::SerialPor
                 rack.profile.baud
             );
             // The busy episode of this port (if any) is over.
+            crate::global_app_handle::set_station_problem(&port_source(&rack.port_name), None);
             super::lock(&BUSY_PORT_NOTICES).retain(|p| p != &rack.port_name);
             super::lock(&OPEN_FAILURES).retain(|(p, _, _)| p != &rack.port_name);
             Some(port)
@@ -630,12 +634,19 @@ pub(super) fn open_rack(rack: &RackInfo) -> Option<Box<dyn serialport::SerialPor
             // holds the port exclusively — e.g. other tachograph software
             // (Teltonika, BCE) that grabs the rack's COM port on startup, or a
             // previous instance of this app that has not finished exiting.
-            let busy = matches!(
+            let denied = matches!(
                 e.kind,
                 serialport::ErrorKind::Io(std::io::ErrorKind::PermissionDenied)
             );
+            // On Linux the same error is the user's own: the port belongs to
+            // a group (dialout) the user is not in. A port held by another
+            // process fails there in another way.
+            let no_access = denied && cfg!(target_os = "linux");
+            let busy = denied && !no_access;
             let hint = if busy {
                 " hint=port_held_by_another_process(other_tachograph_software_or_stuck_previous_TBA_instance?)"
+            } else if no_access {
+                " hint=user_has_no_access_to_the_port(not_in_the_group_of_the_device?)"
             } else {
                 ""
             };
@@ -666,9 +677,69 @@ pub(super) fn open_rack(rack: &RackInfo) -> Option<Box<dyn serialport::SerialPor
             if busy {
                 notify_port_busy(&rack.port_name);
             }
+            if no_access {
+                crate::global_app_handle::set_station_problem(
+                    &port_source(&rack.port_name),
+                    Some(port_denied_problem(
+                        &rack.port_name,
+                        port_group(&rack.port_name).as_deref(),
+                    )),
+                );
+            }
             None
         }
     }
+}
+
+/// The sources of the rack ports among the station problems.
+const PORT_SOURCE_PREFIX: &str = "port:";
+
+fn port_source(port_name: &str) -> String {
+    format!("{PORT_SOURCE_PREFIX}{port_name}")
+}
+
+/// The group most Linux systems give the serial ports to.
+const DEFAULT_PORT_GROUP: &str = "dialout";
+
+/// The problem of a rack port this user may not open, with the command that
+/// adds the user to the group the port belongs to.
+fn port_denied_problem(
+    port_name: &str,
+    group: Option<&str>,
+) -> crate::global_app_handle::StationProblem {
+    let group = group.unwrap_or(DEFAULT_PORT_GROUP);
+    crate::global_app_handle::StationProblem {
+        kind: "port_denied".to_string(),
+        text: format!(
+            "Card rack detected on {port_name}, but this user has no access to the port: it \
+             belongs to the group {group}. Add the user to the group with the command below, \
+             then log out and in again."
+        ),
+        fix: Some(format!("sudo usermod -aG {group} $USER")),
+    }
+}
+
+/// The name of the group `gid` in the text of /etc/group.
+fn group_name(gid: u32, etc_group: &str) -> Option<String> {
+    etc_group.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        let name = fields.next()?;
+        let line_gid = fields.nth(1)?.trim().parse::<u32>().ok()?;
+        (line_gid == gid && !name.is_empty()).then(|| name.to_string())
+    })
+}
+
+/// The group the device file of a port belongs to.
+#[cfg(unix)]
+fn port_group(port_name: &str) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let gid = std::fs::metadata(port_name).ok()?.gid();
+    group_name(gid, &std::fs::read_to_string("/etc/group").ok()?)
+}
+
+#[cfg(not(unix))]
+fn port_group(_port_name: &str) -> Option<String> {
+    None
 }
 
 /// Emits the "COM port busy" UI notification once per busy episode of a port.
@@ -713,6 +784,35 @@ mod tests {
     use super::*;
 
     const MFR: &str = "Lisle Design Ltd"; // sample manufacturer string
+
+    #[test]
+    fn the_group_of_a_port_is_looked_up_by_its_id() {
+        let etc_group = "root:x:0:\ndialout:x:20:shev,other\nuucp:x:986:\nbroken line\n:x:7:\n";
+        assert_eq!(group_name(20, etc_group).as_deref(), Some("dialout"));
+        assert_eq!(group_name(986, etc_group).as_deref(), Some("uucp"));
+        assert_eq!(group_name(0, etc_group).as_deref(), Some("root"));
+        assert_eq!(group_name(7, etc_group), None);
+        assert_eq!(group_name(1000, etc_group), None);
+    }
+
+    #[test]
+    fn a_denied_port_names_the_group_and_the_command() {
+        let problem = port_denied_problem("/dev/ttyACM0", Some("uucp"));
+        assert_eq!(problem.kind, "port_denied");
+        assert!(problem.text.contains("/dev/ttyACM0"));
+        assert!(problem.text.contains("the group uucp"));
+        assert_eq!(problem.fix.as_deref(), Some("sudo usermod -aG uucp $USER"));
+        // the usual group when the device file could not be read
+        assert_eq!(
+            port_denied_problem("/dev/ttyACM0", None).fix.as_deref(),
+            Some("sudo usermod -aG dialout $USER")
+        );
+    }
+
+    #[test]
+    fn port_problems_are_keyed_by_port() {
+        assert_eq!(port_source("/dev/ttyACM0"), "port:/dev/ttyACM0");
+    }
 
     /// Test RackInfo with the fields the discovery invariants care about.
     fn info(port: &str, serial: Option<&str>) -> RackInfo {

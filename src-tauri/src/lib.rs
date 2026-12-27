@@ -409,6 +409,7 @@ fn replay_state_to_frontend(app: &tauri::AppHandle, held_elsewhere: bool) {
     // Notifications raised before the webview listened.
     logger::replay_access_warning();
     com_port::replay_port_busy();
+    global_app_handle::emit_current_station_problems();
 
     // A continuous slot blink is stopped by its dialog, which went with the
     // previous page.

@@ -8,6 +8,7 @@ import {
   isRackSlotsPayload,
   isRackStatePayload,
   isTlsFailure,
+  isStationProblems,
   parseThemeMode,
 } from './models'
 
@@ -66,6 +67,26 @@ describe('isInstallRefusal', () => {
     expect(isInstallRefusal({ kind: 'other', message: 'why' })).toBe(false)
     expect(isInstallRefusal({ kind: 'failed' })).toBe(false)
     expect(isInstallRefusal(null)).toBe(false)
+  })
+})
+
+describe('isStationProblems', () => {
+  const problem = { kind: 'port_denied', text: 'No access.', fix: 'sudo usermod -aG dialout $USER' }
+
+  it('accepts the list in effect, empty or not, with or without a fix', () => {
+    expect(isStationProblems([])).toBe(true)
+    expect(isStationProblems([problem, { kind: 'pcsc_denied', text: 'Refused.', fix: null }])).toBe(
+      true,
+    )
+    expect(isStationProblems([{ kind: 'pcsc_denied', text: 'Refused.' }])).toBe(true)
+  })
+
+  it('rejects anything else', () => {
+    expect(isStationProblems(null)).toBe(false)
+    expect(isStationProblems(problem)).toBe(false)
+    expect(isStationProblems([{ ...problem, text: undefined }])).toBe(false)
+    expect(isStationProblems([{ ...problem, fix: 1 }])).toBe(false)
+    expect(isStationProblems([null])).toBe(false)
   })
 })
 

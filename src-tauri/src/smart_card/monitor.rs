@@ -175,6 +175,11 @@ pub fn sc_monitor() {
                 );
             }
             Ok(Err(e)) => {
+                // The window says why no reader shows up, with the fix.
+                crate::global_app_handle::set_station_problem(
+                    READERS_PROBLEM_SOURCE,
+                    readers_problem(e, cfg!(target_os = "linux")),
+                );
                 if pcsc_service_gone(e) {
                     // No service, no readers: end what the readers served.
                     // Windows stops the service with its last reader and
@@ -239,6 +244,39 @@ pub fn sc_monitor() {
     }
 }
 
+/// The source of the readers' problem among the station problems.
+const READERS_PROBLEM_SOURCE: &str = "readers";
+
+/// Why no reader can be seen, when the cause is this computer and not a
+/// missing reader. A stopped service is routine on Windows (it stops with
+/// the last reader) and a problem on Linux, where pcscd has to be running.
+fn readers_problem(
+    e: pcsc::Error,
+    linux: bool,
+) -> Option<crate::global_app_handle::StationProblem> {
+    use crate::global_app_handle::StationProblem;
+    match e {
+        pcsc::Error::SecurityViolation => Some(StationProblem {
+            kind: "pcsc_denied".to_string(),
+            text: "The smart card service (pcscd) refuses this application, so no card reader \
+                   is seen. It accepts an application started in a local desktop session only, \
+                   not one started over SSH, in a container or as a service. Start the \
+                   application from the desktop, or allow it with a polkit rule."
+                .to_string(),
+            fix: None,
+        }),
+        e if linux && pcsc_service_gone(e) => Some(StationProblem {
+            kind: "pcsc_not_running".to_string(),
+            text: "The smart card service (pcscd) is not running, so no card reader is seen. \
+                   Start it with the command below. If the command is not found, install the \
+                   pcscd package first."
+                .to_string(),
+            fix: Some("sudo systemctl enable --now pcscd.socket".to_string()),
+        }),
+        _ => None,
+    }
+}
+
 /// The PC/SC service is not running (Windows stops it with the last reader,
 /// pcscd may crash): every reader is gone with it.
 fn pcsc_service_gone(e: pcsc::Error) -> bool {
@@ -269,6 +307,8 @@ fn monitor_pass() -> Result<PassEnd, pcsc::Error> {
     debug!("Establishing PCSC context...");
     let ctx = Context::establish(Scope::User)?;
     debug!("Successfully established context.");
+    // The service answers: whatever kept the readers away is settled.
+    crate::global_app_handle::set_station_problem(READERS_PROBLEM_SOURCE, None);
 
     // A fresh pass re-reports every reader and card from UNAWARE, so a rescan
     // requested while no context was alive (establish backoff, panic restart)
@@ -402,6 +442,41 @@ fn monitor_pass() -> Result<PassEnd, pcsc::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stopped_service_is_a_problem_on_linux_only() {
+        for e in [pcsc::Error::NoService, pcsc::Error::ServiceStopped] {
+            let problem = readers_problem(e, true).expect("a problem on Linux");
+            assert_eq!(problem.kind, "pcsc_not_running");
+            assert_eq!(
+                problem.fix.as_deref(),
+                Some("sudo systemctl enable --now pcscd.socket")
+            );
+            // Windows stops the service with its last reader: routine there.
+            assert_eq!(readers_problem(e, false), None);
+        }
+    }
+
+    #[test]
+    fn a_refusing_service_is_a_problem_everywhere_and_has_no_one_line_fix() {
+        for linux in [true, false] {
+            let problem = readers_problem(pcsc::Error::SecurityViolation, linux).expect("problem");
+            assert_eq!(problem.kind, "pcsc_denied");
+            assert_eq!(problem.fix, None);
+            assert!(problem.text.contains("polkit"));
+        }
+    }
+
+    #[test]
+    fn other_context_errors_are_no_station_problem() {
+        for e in [
+            pcsc::Error::NoReadersAvailable,
+            pcsc::Error::Timeout,
+            pcsc::Error::InternalError,
+        ] {
+            assert_eq!(readers_problem(e, true), None);
+        }
+    }
 
     #[test]
     fn only_a_service_that_is_not_running_counts_as_gone() {

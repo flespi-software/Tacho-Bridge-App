@@ -266,6 +266,64 @@ pub fn app_emit_event(online: bool) {
     }
 }
 
+/// Something on this computer that keeps the readers or a rack port from
+/// working: a service that is not running, a permission the user lacks. The
+/// window shows it with the way to fix it, since the hardware itself looks
+/// merely absent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct StationProblem {
+    /// Short stable kind: `pcsc_not_running`, `pcsc_denied`, `port_denied`.
+    pub kind: String,
+    /// What is wrong, as a sentence for the user.
+    pub text: String,
+    /// A command that fixes it, when there is one.
+    pub fix: Option<String>,
+}
+
+/// The problems in effect, by what raised them (`readers`, `port:<name>`).
+static STATION_PROBLEMS: Mutex<std::collections::BTreeMap<String, StationProblem>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+/// Raises (`Some`) or settles (`None`) the problem of one source; the window
+/// gets the whole list whenever it changes.
+pub fn set_station_problem(source: &str, problem: Option<StationProblem>) {
+    let list = {
+        let mut problems = crate::lock(&STATION_PROBLEMS);
+        let changed = match problem {
+            Some(problem) => problems.insert(source.to_string(), problem.clone()) != Some(problem),
+            None => problems.remove(source).is_some(),
+        };
+        if !changed {
+            return;
+        }
+        problems.values().cloned().collect::<Vec<_>>()
+    };
+    emit_to_frontend("station-problems", list);
+}
+
+/// Settles the problems of the sources under `prefix` that `keep` does not
+/// name any more (a rack port that left the bus).
+pub fn retain_station_problems(prefix: &str, keep: impl Fn(&str) -> bool) {
+    let gone: Vec<String> = crate::lock(&STATION_PROBLEMS)
+        .keys()
+        .filter(|source| source.strip_prefix(prefix).is_some_and(|rest| !keep(rest)))
+        .cloned()
+        .collect();
+    for source in gone {
+        set_station_problem(&source, None);
+    }
+}
+
+/// The problems in effect.
+pub fn station_problems() -> Vec<StationProblem> {
+    crate::lock(&STATION_PROBLEMS).values().cloned().collect()
+}
+
+/// Re-emits the problems in effect, for a freshly loaded webview.
+pub fn emit_current_station_problems() {
+    emit_to_frontend("station-problems", station_problems());
+}
+
 fn clear_app_refused() {
     if lock_app_refused().take().is_some() {
         emit_to_frontend("app-connection-refused", None::<String>);

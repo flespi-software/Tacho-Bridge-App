@@ -2,6 +2,7 @@
   <CardBoard
     :readers="state.readers"
     :racks="racks"
+    :problems="problems"
     :cards="state.cards"
     :save="saveCardNumber"
     :remove="removeCard"
@@ -10,8 +11,8 @@
 </template>
 <script setup lang="ts">
 import CardBoard from './CardBoard.vue'
-import type { SmartCard, Reader, RackState } from './models'
-import { isCardConfigPayload, isRackStatePayload } from './models'
+import type { SmartCard, Reader, RackState, StationProblem } from './models'
+import { isCardConfigPayload, isRackStatePayload, isStationProblems } from './models'
 import { applyReaderEvent, isCardsSyncPayload, unlinkCard } from './readerEvents'
 import { shallowRef, reactive, onMounted, inject } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
@@ -31,6 +32,18 @@ const state = reactive<{ readers: Reader[]; cards: Record<string, SmartCard> }>(
 // wholesale, never mutated, so a shallow ref is enough and the payload is not
 // deep-proxied on every push.
 const racks = shallowRef<RackState[]>([])
+
+// What on this computer keeps readers or a rack port from working; the
+// backend sends the whole list whenever it changes.
+const problems = shallowRef<StationProblem[]>([])
+
+function handleStationProblems(raw: unknown): void {
+  if (!isStationProblems(raw)) {
+    console.warn('station-problems: ignoring malformed payload', raw)
+    return
+  }
+  problems.value = raw
+}
 
 // Registered Tauri listeners, detached together when the component unmounts.
 const { on } = useTauriListeners()
@@ -131,6 +144,7 @@ onMounted(async () => {
     on('global-cards-sync', handleCardsSync),
     on('global-card-config-updated', handleCardConfigUpdated),
     on('rack-state', handleRackState),
+    on('station-problems', handleStationProblems),
   ])
 
   // The layout's listeners too (notifications, server config).

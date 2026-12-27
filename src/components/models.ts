@@ -391,3 +391,32 @@ export function isTlsFailure(raw: unknown): raw is TlsFailure {
     typeof value?.advice === 'string'
   )
 }
+
+/**
+ * Something on this computer that keeps the readers or a rack port from
+ * working (`station-problems` carries the list in effect): a service that is
+ * not running, a permission the user lacks.
+ */
+export interface StationProblem {
+  /** `pcsc_not_running`, `pcsc_denied`, `port_denied`. */
+  kind: string
+  /** What is wrong, as a sentence. */
+  text: string
+  /** A command that fixes it, when there is one. */
+  fix?: string | null
+}
+
+/** Runtime guard for the `station-problems` payload. */
+export function isStationProblems(raw: unknown): raw is StationProblem[] {
+  return (
+    Array.isArray(raw) &&
+    raw.every((item) => {
+      const problem = item as Partial<StationProblem> | null
+      return (
+        typeof problem?.kind === 'string' &&
+        typeof problem?.text === 'string' &&
+        (problem.fix === undefined || problem.fix === null || typeof problem.fix === 'string')
+      )
+    })
+  )
+}

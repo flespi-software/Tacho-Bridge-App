@@ -110,6 +110,18 @@
 
     <div class="cb-scroll">
       <div class="cb-scroll__inner">
+        <!-- What on this computer keeps readers or a rack port from working:
+             without it the hardware just looks absent. -->
+        <div v-for="p in problems" :key="p.kind + p.text" class="cb-problem" role="alert">
+          <q-icon name="mdi-alert-outline" size="18px" />
+          <div class="cb-problem__main">
+            <div>{{ p.text }}</div>
+            <div v-if="p.fix" class="cb-problem__fix">
+              <code class="cb-mono">{{ p.fix }}</code>
+              <button type="button" class="cb-reset" @click="copyFix(p.fix)">Copy</button>
+            </div>
+          </div>
+        </div>
         <!-- v-show rather than v-if: a group hidden by a filter keeps its
              rack scan timer instead of restarting it on the way back. -->
         <CardGroup
@@ -200,7 +212,7 @@
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import CardGroup from './CardGroup.vue'
 import CardNumberInput from './CardNumberInput.vue'
-import type { RackState, Reader, SmartCard } from './models'
+import type { RackState, Reader, SmartCard, StationProblem } from './models'
 import {
   buildGroups,
   matchesSearch,
@@ -218,11 +230,13 @@ import {
 } from './cardBoard'
 import { plural } from './plural'
 import { readStored, writeStored } from './storage'
-import { notifySuccess, TOAST_SHORT } from '@/composables/notify'
+import { notifyError, notifySuccess, TOAST_SHORT } from '@/composables/notify'
+import { copyToClipboard } from 'quasar'
 
 const props = defineProps<{
   readers: Reader[]
   racks: RackState[]
+  problems: StationProblem[]
   cards: Record<string, SmartCard>
   save: (number: string, data: SmartCard) => Promise<boolean>
   remove: (number: string) => Promise<boolean>
@@ -381,6 +395,12 @@ const totalLine = computed(() => {
   parts.push(plural(props.readers.length, 'reader'))
   return parts.join(' · ')
 })
+
+function copyFix(command: string): void {
+  copyToClipboard(command)
+    .then(() => notifySuccess('Command copied', TOAST_SHORT))
+    .catch((error: unknown) => notifyError('Could not copy the command', error))
+}
 
 function resetFilters(): void {
   search.value = ''
