@@ -9,6 +9,12 @@ export interface SmartCard {
   company_name?: string | null
   company_address?: string | null
   last_auth?: [number, boolean] | null
+  // The card number the card itself reported during an authentication; the
+  // entry is keyed by the number the user typed.
+  number_on_card?: string | null
+  // The latest finished authentications, oldest first, one line of text
+  // each: `<unix time> ok` or `<unix time> fail <reason>` (see authHistory.ts).
+  auth_log?: string[] | null
 }
 
 export interface Reader {
@@ -130,6 +136,8 @@ export interface GlobalConfigServerPayload {
   dark_theme?: string
   beta_updates?: string
   auto_install_updates?: string
+  os_notifications?: string
+  expiry_warn_days?: string
   auth_enabled?: string
   auth_username?: string
   auth_password?: string
@@ -146,6 +154,8 @@ const GLOBAL_CONFIG_SERVER_KEYS: readonly (keyof GlobalConfigServerPayload)[] = 
   'dark_theme',
   'beta_updates',
   'auto_install_updates',
+  'os_notifications',
+  'expiry_warn_days',
   'auth_enabled',
   'auth_username',
   'auth_password',

@@ -1,4 +1,5 @@
-//! The application configuration: `~/Documents/tba/config.yaml`.
+//! The application configuration: `config.yaml` in the application folder
+//! (`app_paths`).
 //!
 //! The file holds the server address and MQTT credentials, the device ident
 //! (`TBA` + 13 digits), the card list (card number → ICCID, name and the
@@ -38,9 +39,9 @@ mod types;
 
 // Re-exported for the rest of the app: these are the only entry points.
 pub use cache::{
-    app_ident, auth_enabled, auto_install_updates, beta_updates, current_server_uses_tls,
-    debug_log_until, find_card_number_by_iccid, get_card_config_from_cache, saved_credentials,
-    server_host, server_uses_tls,
+    app_ident, auth_enabled, auto_install_updates, beta_updates, cards_snapshot,
+    current_server_uses_tls, debug_log_until, expiry_warn_days, find_card_number_by_iccid,
+    get_card_config_from_cache, os_notifications, saved_credentials, server_host, server_uses_tls,
 };
 pub use cards::{
     emit_all_card_configs, mutate_card_config, record_auth_result_detached, CardMutation,
@@ -51,9 +52,11 @@ pub use settings::{
 };
 pub use store::app_dir;
 pub use sync::{replace_synced_cards, set_sync_state, sync_state, synced_cards, SyncedCards};
-pub use types::{split_host_to_parts, CardConfig, SyncState};
+#[cfg(test)]
+pub use types::EXPIRY_WARN_DAYS_DEFAULT;
+pub use types::{is_valid_card_number, split_host_to_parts, CardConfig, SyncState};
 
-use cards::{persist_card, remove_card_from_config};
+use cards::{persist_card, remove_card_from_config, unlink_card_in_config};
 use settings::{update_appearance_config, update_server_config};
 use store::get_config_path;
 
@@ -107,10 +110,35 @@ pub async fn remove_card(cardnumber: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Cuts a card entry loose from its physical card (the Unlink button of a
+/// card row): the entry keeps its number and name, its sessions end, and the
+/// card in the reader or slot becomes an unknown card again, ready to be
+/// linked under its own number. The error text is shown to the user.
+#[tauri::command]
+pub async fn unlink_card(cardnumber: String) -> Result<(), String> {
+    let config_path = get_config_path().map_err(|e| {
+        log::error!("Failed to get config path: {}", e);
+        format!("configuration file is unavailable: {e}")
+    })?;
+
+    let unlinked = unlink_card_in_config(&config_path, &cardnumber)
+        .await
+        .map_err(|e| {
+            log::error!("Failed to unlink card {}: {}", cardnumber, e);
+            e
+        })?;
+    if unlinked {
+        log::info!("Card {} unlinked from its physical card", cardnumber);
+        crate::cards_sync::on_local_change();
+    }
+    Ok(())
+}
+
 /// Public function to update the server address in the configuration.
 /// This is a Tauri command: a thin async wrapper so the webview invoke never
 /// runs file I/O on the main thread — the blocking core goes to the blocking pool.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn update_server(
     app: tauri::AppHandle,
     host: String,
@@ -119,6 +147,8 @@ pub async fn update_server(
     theme: String,
     beta_updates: bool,
     auto_install_updates: bool,
+    os_notifications: bool,
+    expiry_warn_days: u16,
 ) -> bool {
     let old_host = server_host();
     let old_tls = current_server_uses_tls();
@@ -163,6 +193,8 @@ pub async fn update_server(
             &theme,
             beta_updates,
             auto_install_updates,
+            os_notifications,
+            expiry_warn_days,
         ) {
             Ok(_) => {
                 log::info!("The server address is updated to '{}'.", host_for_task);
@@ -293,6 +325,7 @@ mod test_support {
                 company_name: Some("Acme Logistics".to_string()),
                 company_address: Some("Street 1".to_string()),
                 last_auth: Some((1_700_000_500, true)),
+                ..Default::default()
             },
         );
         ConfigurationFile {
@@ -313,6 +346,8 @@ mod test_support {
             cards,
             beta_updates: None,
             auto_install_updates: None,
+            os_notifications: None,
+            expiry_warn_days: None,
             debug_log_until: None,
             sync: None,
         }

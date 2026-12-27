@@ -40,6 +40,15 @@ export function canBlinkSlot(group: CardGroup, cell: SlotCell): boolean {
   return !group.down && cell.cls !== 'faulty' && cell.status !== 'active'
 }
 
+/**
+ * Whether the slot of a card row can be blinked: a card that sits in a slot
+ * of a connected rack and is not authenticating right now. The row offers
+ * what the slot map does, without looking the slot number up there.
+ */
+export function canBlinkEntry(group: CardGroup, entry: CardEntry): boolean {
+  return group.kind === 'rack' && !!group.rack && !group.down && entry.status !== 'active'
+}
+
 export function groupIcon(kind: GroupKind): string {
   return kind === 'rack'
     ? 'mdi-server-network'

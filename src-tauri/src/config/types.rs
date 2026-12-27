@@ -41,6 +41,14 @@ pub struct ConfigurationFile {
     // pause in card activity so a restart never interrupts an authentication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) auto_install_updates: Option<bool>,
+    // Operating system notifications about what goes wrong while the window
+    // is hidden (see `health::notices`): false → none; true/absent → shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) os_notifications: Option<bool>,
+    // How many days before its expiry a card starts to need attention (the
+    // window, the tray, the notifications). Absent: `EXPIRY_WARN_DAYS_DEFAULT`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) expiry_warn_days: Option<u16>,
     // Extended debug log requested by the server (`debug_log` command): the
     // unix time it expires at, `0` = until switched off. Persisted so a crash
     // or restart inside the window resumes it (see `debug_log.rs`); absent =
@@ -262,7 +270,7 @@ where
 
 /// One card entry of config.yaml, keyed by its card number. The frontend sends
 /// the same structure as JSON.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct CardConfig {
     // default: a card typed in by hand before its ICCID is known
     #[serde(default, deserialize_with = "lenient_string")]
@@ -283,6 +291,155 @@ pub struct CardConfig {
     pub company_address: Option<String>, // Company address (from EF_Identification, Company Card only)
     #[serde(default, deserialize_with = "lenient_field")]
     pub last_auth: Option<(u64, bool)>, // Last completed authentication: (unix_timestamp, success_flag)
+    /// The card number the card itself reports (`cardNumber` of
+    /// EF_Identification, seen during an authentication). The entry is keyed
+    /// by the number the user typed: when the two differ, the server takes
+    /// the card for another one.
+    #[serde(
+        default,
+        deserialize_with = "lenient_opt_string",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub number_on_card: Option<String>,
+    /// The latest finished authentications, oldest first, at most
+    /// `AUTH_LOG_KEEP`: `last_auth` says how the last one ended, this says
+    /// whether it is a one-off or how the card has been doing for a while.
+    #[serde(
+        default,
+        deserialize_with = "lenient_auth_log",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub auth_log: Vec<AuthRecord>,
+}
+
+/// Days before its expiry a card starts to need attention, unless set.
+pub const EXPIRY_WARN_DAYS_DEFAULT: u16 = 30;
+/// The longest warning period that can be set: a year.
+pub const EXPIRY_WARN_DAYS_MAX: u16 = 365;
+
+/// The warning period in effect for a stored value: the default when none is
+/// stored, and never outside one day to a year.
+pub fn expiry_warn_days_of(stored: Option<u16>) -> u16 {
+    stored
+        .unwrap_or(EXPIRY_WARN_DAYS_DEFAULT)
+        .clamp(1, EXPIRY_WARN_DAYS_MAX)
+}
+
+/// Authentications kept per card.
+pub const AUTH_LOG_KEEP: usize = 10;
+
+/// One finished authentication of a card. Written as one line of text,
+/// `<unix time> ok` or `<unix time> fail <reason>`: ten of them per card
+/// stay readable in config.yaml.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthRecord {
+    /// Unix time the session ended, seconds.
+    pub at: u64,
+    pub ok: bool,
+    /// Why it failed, as a short code (`no_card_reply`, `card_reset_failed`,
+    /// `not_finished`, or the error code of the rack exchange).
+    pub why: Option<String>,
+}
+
+impl std::fmt::Display for AuthRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (&self.why, self.ok) {
+            (_, true) => write!(f, "{} ok", self.at),
+            (Some(why), false) => write!(f, "{} fail {}", self.at, why),
+            (None, false) => write!(f, "{} fail", self.at),
+        }
+    }
+}
+
+impl std::str::FromStr for AuthRecord {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let mut parts = text.split_whitespace();
+        let at = parts
+            .next()
+            .and_then(|at| at.parse::<u64>().ok())
+            .ok_or_else(|| format!("no time in '{text}'"))?;
+        let ok = match parts.next() {
+            Some("ok") => true,
+            Some("fail") => false,
+            _ => return Err(format!("no outcome in '{text}'")),
+        };
+        let why = parts.next().filter(|_| !ok).map(str::to_string);
+        Ok(AuthRecord { at, ok, why })
+    }
+}
+
+impl serde::Serialize for AuthRecord {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for AuthRecord {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+/// The authentication history, read as empty when it cannot be read: it is
+/// a convenience, never a reason to drop the card it belongs to.
+fn lenient_auth_log<'de, D>(deserializer: D) -> Result<Vec<AuthRecord>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    lenient_field(deserializer).map(Option::unwrap_or_default)
+}
+
+impl CardConfig {
+    /// Records a finished authentication: into the history, and as the last
+    /// one unless a newer one is already recorded (the writes are detached
+    /// and can land out of order). Returns whether anything changed.
+    pub fn record_auth(&mut self, record: AuthRecord) -> bool {
+        let (at, ok) = (record.at, record.ok);
+        let logged = self.log_auth(record);
+        if self.last_auth.is_some_and(|(recorded, _)| recorded > at) {
+            return logged;
+        }
+        self.last_auth = Some((at, ok));
+        true
+    }
+
+    /// Adds a finished authentication to the history, kept in time order
+    /// (the writes are detached and can land out of order) and cut to the
+    /// latest `AUTH_LOG_KEEP`. Returns whether the history changed.
+    pub fn log_auth(&mut self, record: AuthRecord) -> bool {
+        if self.auth_log.contains(&record) {
+            return false;
+        }
+        let position = self.auth_log.partition_point(|kept| kept.at <= record.at);
+        // Older than everything kept in a full history: nothing to add.
+        if position == 0 && self.auth_log.len() >= AUTH_LOG_KEEP {
+            return false;
+        }
+        self.auth_log.insert(position, record);
+        let excess = self.auth_log.len().saturating_sub(AUTH_LOG_KEEP);
+        self.auth_log.drain(..excess);
+        true
+    }
+
+    /// The number the card reports, when it is not the number the entry is
+    /// configured under.
+    pub fn mismatched_number<'a>(&'a self, configured: &str) -> Option<&'a str> {
+        self.number_on_card
+            .as_deref()
+            .filter(|on_card| !on_card.eq_ignore_ascii_case(configured))
+    }
+
+    /// Cuts the entry loose from its physical card: the ICCID and everything
+    /// that was read off that card go, the name the user gave stays.
+    pub fn unlink(&mut self) {
+        *self = CardConfig {
+            name: self.name.take(),
+            ..Default::default()
+        };
+    }
 }
 // UI Configuration structure, part of ConfigurationFile that contains data about how UI looks like.
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -331,7 +488,7 @@ pub fn split_host_to_parts(host: &str) -> Result<(String, u16), String> {
 }
 
 /// The tachograph card number format (same rule as the frontend dialog).
-pub(super) fn is_valid_card_number(number: &str) -> bool {
+pub fn is_valid_card_number(number: &str) -> bool {
     number.len() == 16
         && number
             .bytes()
@@ -374,6 +531,8 @@ pub(super) fn generate_default_config() -> ConfigurationFile {
         cards: HashMap::new(),
         beta_updates: None,
         auto_install_updates: None,
+        os_notifications: None,
+        expiry_warn_days: None,
         debug_log_until: None,
         sync: None,
     }
@@ -382,6 +541,98 @@ pub(super) fn generate_default_config() -> ConfigurationFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn record(at: u64, ok: bool, why: Option<&str>) -> AuthRecord {
+        AuthRecord {
+            at,
+            ok,
+            why: why.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn an_authentication_record_is_one_line_of_text() {
+        assert_eq!(
+            record(1_700_000_000, true, None).to_string(),
+            "1700000000 ok"
+        );
+        assert_eq!(
+            record(1_700_000_000, false, Some("no_card_reply")).to_string(),
+            "1700000000 fail no_card_reply"
+        );
+        assert_eq!(record(7, false, None).to_string(), "7 fail");
+        // a reason says nothing about a success
+        assert_eq!(record(7, true, Some("x")).to_string(), "7 ok");
+
+        for text in ["1700000000 ok", "1700000000 fail no_card_reply", "7 fail"] {
+            let parsed: AuthRecord = text.parse().expect(text);
+            assert_eq!(parsed.to_string(), text);
+        }
+        assert_eq!(
+            "7 ok ignored".parse::<AuthRecord>(),
+            Ok(record(7, true, None))
+        );
+        for text in ["", "ok", "yesterday ok", "7", "7 maybe"] {
+            assert!(text.parse::<AuthRecord>().is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_history_keeps_the_latest_authentications_in_time_order() {
+        let mut card = CardConfig::default();
+        for at in 1..=AUTH_LOG_KEEP as u64 + 3 {
+            assert!(card.log_auth(record(at * 10, at % 2 == 0, None)));
+        }
+        assert_eq!(card.auth_log.len(), AUTH_LOG_KEEP);
+        assert_eq!(card.auth_log.first().map(|r| r.at), Some(40));
+        assert_eq!(card.auth_log.last().map(|r| r.at), Some(130));
+
+        // a result that landed late takes its place in time
+        assert!(card.log_auth(record(75, false, Some("no_card_reply"))));
+        let times: Vec<u64> = card.auth_log.iter().map(|r| r.at).collect();
+        assert_eq!(times, [50, 60, 70, 75, 80, 90, 100, 110, 120, 130]);
+
+        // the same result twice, and one older than all that is kept, change nothing
+        assert!(!card.log_auth(record(75, false, Some("no_card_reply"))));
+        assert!(!card.log_auth(record(1, true, None)));
+        assert_eq!(card.auth_log.len(), AUTH_LOG_KEEP);
+    }
+
+    #[test]
+    fn the_history_is_stored_in_the_card_entry_and_survives_a_broken_value() {
+        let mut card = CardConfig {
+            iccid: "0011223344556677".to_string(),
+            ..Default::default()
+        };
+        // nothing is written for a card without a history
+        assert!(!serde_norway::to_string(&card).unwrap().contains("auth_log"));
+
+        card.log_auth(record(1_700_000_000, true, None));
+        card.log_auth(record(1_700_000_100, false, Some("card_reset_failed")));
+        let yaml = serde_norway::to_string(&card).unwrap();
+        assert!(yaml.contains("auth_log:\n- 1700000000 ok\n- 1700000100 fail card_reset_failed\n"));
+        let back: CardConfig = serde_norway::from_str(&yaml).unwrap();
+        assert_eq!(back.auth_log, card.auth_log);
+
+        // a history that cannot be read costs the history, not the card
+        let broken: CardConfig =
+            serde_norway::from_str("iccid: '0011223344556677'\nauth_log:\n- nonsense\n").unwrap();
+        assert_eq!(broken.iccid, "0011223344556677");
+        assert!(broken.auth_log.is_empty());
+    }
+
+    #[test]
+    fn unlinking_drops_the_history_with_the_card() {
+        let mut card = CardConfig {
+            iccid: "0011223344556677".to_string(),
+            name: Some("Truck 7".to_string()),
+            ..Default::default()
+        };
+        card.log_auth(record(1_700_000_000, true, None));
+        card.unlink();
+        assert!(card.auth_log.is_empty());
+        assert_eq!(card.name.as_deref(), Some("Truck 7"));
+    }
 
     #[test]
     fn empty_or_missing_cards_key_does_not_fail_parse() {
@@ -472,6 +723,7 @@ mod tests {
             company_name: None,
             company_address: None,
             last_auth: None,
+            ..Default::default()
         };
         let yaml = serde_norway::to_string(&card).expect("ser");
         let back: CardConfig = serde_norway::from_str(&yaml).expect("de");

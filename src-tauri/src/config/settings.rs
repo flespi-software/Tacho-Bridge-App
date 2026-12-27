@@ -17,7 +17,7 @@ use tauri::Emitter;
 // ───── Local Modules ─────
 use super::cache::{
     app_ident, auto_install_updates, beta_updates, current_server_uses_tls, dark_theme_label,
-    load_config_to_cache, server_host, tls_in_effect,
+    load_config_to_cache, os_notifications, server_host, tls_in_effect,
 };
 use super::store::{config_write_guard, get_config_path, load_config, save_config};
 use super::types::{
@@ -42,8 +42,9 @@ pub(super) fn update_appearance_config(
     Ok(())
 }
 
-/// Saves the settings dialog: server address, the TLS switch, app ident, theme
-/// and update options, under the config write lock.
+/// Saves the settings dialog: server address, the TLS switch, app ident, theme,
+/// update options and the notifications switch, under the config write lock.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn update_server_config(
     config_path: &Path,
     host: &str,
@@ -52,6 +53,8 @@ pub(super) fn update_server_config(
     theme: &str,
     beta_updates: bool,
     auto_install_updates: bool,
+    os_notifications: bool,
+    expiry_warn_days: u16,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // The dialog validates too; this guards the device identity and the
     // broker address against any other caller.
@@ -89,6 +92,8 @@ pub(super) fn update_server_config(
     });
     config.beta_updates = Some(beta_updates);
     config.auto_install_updates = Some(auto_install_updates);
+    config.os_notifications = Some(os_notifications);
+    config.expiry_warn_days = Some(super::types::expiry_warn_days_of(Some(expiry_warn_days)));
 
     save_config(config_path, &config)?;
     load_config_to_cache(&config);
@@ -223,6 +228,11 @@ pub fn emit_global_config_server(app: &tauri::AppHandle) -> Result<(), Box<dyn E
     config_app_payload.insert("dark_theme", appearance);
     config_app_payload.insert("beta_updates", beta_updates().to_string());
     config_app_payload.insert("auto_install_updates", auto_install_updates().to_string());
+    config_app_payload.insert("os_notifications", os_notifications().to_string());
+    config_app_payload.insert(
+        "expiry_warn_days",
+        super::cache::expiry_warn_days().to_string(),
+    );
     // Authentication state for the settings dialog and the startup prompt,
     // the password included: the dialog shows the pair in effect.
     let auth = crate::mqtt::auth_state();
@@ -278,10 +288,17 @@ mod tests {
             "Auto",
             true,
             false,
+            false,
+            500,
         )
         .expect("update server config");
 
         let loaded = load_config(&path).expect("load");
+        assert_eq!(loaded.beta_updates, Some(true));
+        assert_eq!(loaded.auto_install_updates, Some(false));
+        assert_eq!(loaded.os_notifications, Some(false));
+        // out of range: stored as the longest period there is
+        assert_eq!(loaded.expiry_warn_days, Some(365));
         let server = loaded.server.expect("server section");
         assert_eq!(server.host, "new.example.com:25537");
         assert_eq!(server.tls, Some(true));
@@ -296,7 +313,8 @@ mod tests {
         let dir = unique_tmp_dir("sync_state_dropped");
         let path = dir.join("config.yaml");
         let save = |host: &str, ident: &str| {
-            update_server_config(&path, host, false, ident, "Auto", true, false).expect("update")
+            update_server_config(&path, host, false, ident, "Auto", true, false, true, 30)
+                .expect("update")
         };
         let synced = || {
             let mut cfg = sample_config();
@@ -381,7 +399,7 @@ mod tests {
         save_config(&path, &sample_config()).expect("save");
         let written = fs::read(&path).expect("read");
         let save = |host: &str, ident: &str| {
-            update_server_config(&path, host, true, ident, "Auto", false, false)
+            update_server_config(&path, host, true, ident, "Auto", false, false, true, 30)
         };
 
         assert!(save("mqtt.example.com", "TBA0000000000001").is_err());

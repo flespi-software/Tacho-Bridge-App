@@ -568,6 +568,7 @@ pub fn run() {
             debug_log::set_debug_log,       // extended debug log switch from the settings dialog
             config::update_theme,           // persist theme from the settings dialog
             config::remove_card,            // remove card from config
+            config::unlink_card,            // cut a card entry loose from its physical card
             cards_sync::resolve_cards_sync, // card list conflict: take the server copy or keep the local one
             smart_card::manual_sync_cards,  // manual sync cards from the frontend
             app_connect::app_connection,    // App connection to the MQTT broker

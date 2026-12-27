@@ -12,7 +12,7 @@ use std::path::Path;
 // ───── Local Modules ─────
 use super::cache::{cache_guard, load_config_to_cache};
 use super::store::{config_write_guard, get_config_path, load_config, save_config};
-use super::types::{is_valid_card_number, CardConfig};
+use super::types::{is_valid_card_number, AuthRecord, CardConfig};
 use crate::global_app_handle::emit_card_config_event;
 use crate::mqtt::remove_connections;
 
@@ -337,22 +337,72 @@ pub(super) async fn remove_card_from_config(
     }
 }
 
+/// Clears the link of the entry `card_number` to its physical card, with
+/// everything that was read off that card; the name stays. Returns whether
+/// there was a link to clear. Blocking: file I/O under the config lock.
+fn unlink_card_config(config_path: &Path, card_number: &str) -> Result<bool, String> {
+    let _guard = config_write_guard();
+
+    let mut config = load_config(config_path).map_err(|e| e.to_string())?;
+    let Some(card) = config.cards.get_mut(card_number) else {
+        return Err(format!("card {card_number} is not in the configuration"));
+    };
+    if card.iccid.is_empty() {
+        return Ok(false);
+    }
+    card.unlink();
+    let updated = card.clone();
+
+    save_config(config_path, &config).map_err(|e| e.to_string())?;
+    load_config_to_cache(&config);
+    emit_card_config_event(
+        "global-card-config-updated",
+        card_number.to_string(),
+        Some(updated),
+    );
+    Ok(true)
+}
+
+/// `unlink_card_config`, then the end of every session that ran under the
+/// card number: the card that stays in its reader or slot is an unknown card
+/// from here on. Returns whether there was a link to clear.
+pub(super) async fn unlink_card_in_config(
+    config_path: &Path,
+    card_number: &str,
+) -> Result<bool, String> {
+    let path = config_path.to_path_buf();
+    let number = card_number.to_string();
+    let unlinked = tauri::async_runtime::spawn_blocking(move || unlink_card_config(&path, &number))
+        .await
+        .map_err(|e| format!("internal error while unlinking the card: {e}"))??;
+
+    if unlinked {
+        // As after a removal: the reader session lives in TASK_POOL, the rack
+        // session in the rack module's own map.
+        remove_connections(vec![card_number.to_string()]).await;
+        crate::com_port::disconnect_rack_card(card_number);
+        // The card is still in its reader: the sweep reports it anew, under
+        // no number now.
+        crate::smart_card::request_rescan();
+    }
+    Ok(unlinked)
+}
+
 /// Records the final state of an authentication attempt in the card config:
 /// `success == true` → green "success" line in UI; `false` → red "fail".
 /// The processing state while auth is running is derived from Reader.authentication
 /// in the frontend and is NOT stored here (it's transient, lost on restart).
-fn record_auth_result(card_number: &str, success: bool, ts: u64) {
+fn record_auth_result(card_number: &str, success: bool, why: Option<&str>, ts: u64) {
     // Mutate fresh file state under the config lock instead of writing a full
     // cache snapshot back — a stale snapshot would revert fields a concurrent
     // writer (e.g. the sniffer) just persisted. Detached writes can run out of
     // order: an older result never replaces a newer one.
-    let outcome = mutate_card_config(card_number, |card| {
-        if card.last_auth.is_some_and(|(recorded, _)| recorded > ts) {
-            return false;
-        }
-        card.last_auth = Some((ts, success));
-        true
-    });
+    let record = AuthRecord {
+        at: ts,
+        ok: success,
+        why: why.filter(|_| !success).map(str::to_string),
+    };
+    let outcome = mutate_card_config(card_number, |card| card.record_auth(record));
     match outcome {
         // A card that is not in the config has no last_auth to record — the
         // normal case for an unlinked rack card, not a failure.
@@ -380,18 +430,32 @@ fn record_auth_result(card_number: &str, success: bool, ts: u64) {
 /// have landed before the reply goes out.
 ///
 /// Logs `status=auth_finished` under `log_header`, the same line for the
-/// reader and the rack path.
-pub fn record_auth_result_detached(card_number: &str, success: bool, log_header: &str) {
-    log::info!(
-        "{} [MQTT] status=auth_finished success={}",
-        log_header,
-        success
-    );
+/// reader and the rack path. `why`: the short code of what failed, kept in
+/// the history of the card; ignored for a success.
+pub fn record_auth_result_detached(
+    card_number: &str,
+    success: bool,
+    why: Option<&str>,
+    log_header: &str,
+) {
+    match why.filter(|_| !success) {
+        Some(why) => log::info!(
+            "{} [MQTT] status=auth_finished success=false reason={}",
+            log_header,
+            why
+        ),
+        None => log::info!(
+            "{} [MQTT] status=auth_finished success={}",
+            log_header,
+            success
+        ),
+    }
+    let why = why.map(str::to_string);
     let card_number = card_number.to_string();
     // when the authentication ended, not when the blocking pool gets to it
     let ts = chrono::Utc::now().timestamp() as u64;
     tauri::async_runtime::spawn_blocking(move || {
-        record_auth_result(&card_number, success, ts);
+        record_auth_result(&card_number, success, why.as_deref(), ts);
     });
 }
 
@@ -448,6 +512,7 @@ mod tests {
                             company_name: None,
                             company_address: None,
                             last_auth: None,
+                            ..Default::default()
                         };
                         update_card_config(&path, &number, card).expect("update");
                     }
@@ -464,6 +529,82 @@ mod tests {
             1 + THREADS * UPDATES_PER_THREAD,
             "every concurrent update must be preserved"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_authentication_result_goes_to_the_history_even_when_it_lands_late() {
+        let mut card = CardConfig::default();
+        let apply = |card: &mut CardConfig, ts: u64, ok: bool, why: Option<&str>| {
+            card.record_auth(AuthRecord {
+                at: ts,
+                ok,
+                why: why.filter(|_| !ok).map(str::to_string),
+            })
+        };
+        assert!(apply(&mut card, 200, true, None));
+        // an older failure written after it: in the history, not the last one
+        assert!(apply(&mut card, 100, false, Some("no_card_reply")));
+        assert_eq!(card.last_auth, Some((200, true)));
+        assert_eq!(
+            card.auth_log
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["100 fail no_card_reply", "200 ok"]
+        );
+        // a reason given with a success is not kept
+        assert!(apply(&mut card, 300, true, Some("ignored")));
+        assert_eq!(
+            card.auth_log.last().map(ToString::to_string).as_deref(),
+            Some("300 ok")
+        );
+    }
+
+    #[test]
+    fn unlinking_clears_what_was_read_off_the_card_and_keeps_the_name() {
+        let dir = unique_tmp_dir("unlink");
+        let path = dir.join("config.yaml");
+        let mut cfg = sample_config();
+        let number = cfg.cards.keys().next().expect("sample card").clone();
+        {
+            let card = cfg.cards.get_mut(&number).expect("sample card");
+            card.name = Some("Truck 7".to_string());
+            card.expire = Some(1_900_000_000);
+            card.t_protocol = Some("T1".to_string());
+            card.card_type = Some(4);
+            card.company_name = Some("ACME".to_string());
+            card.last_auth = Some((1_700_000_000, true));
+            card.number_on_card = Some("ZZZZ000000000009".to_string());
+        }
+        save_config(&path, &cfg).expect("save");
+
+        assert_eq!(unlink_card_config(&path, &number), Ok(true));
+        let card = load_config(&path).expect("load").cards[&number].clone();
+        assert_eq!(card.iccid, "");
+        assert_eq!(card.name.as_deref(), Some("Truck 7"));
+        assert_eq!(card.expire, None);
+        assert_eq!(card.t_protocol, None);
+        assert_eq!(card.card_type, None);
+        assert_eq!(card.company_name, None);
+        assert_eq!(card.last_auth, None);
+        assert_eq!(card.number_on_card, None);
+
+        // Nothing left to unlink: no write, no error.
+        assert_eq!(unlink_card_config(&path, &number), Ok(false));
+        // A card that is not there is an error the user is told.
+        assert_eq!(
+            unlink_card_config(&path, "NOSUCHCARD000000"),
+            Err("card NOSUCHCARD000000 is not in the configuration".to_string())
+        );
+
+        // The freed ICCID can be linked again, under another number.
+        let relinked = CardConfig {
+            iccid: cfg.cards[&number].iccid.clone(),
+            ..Default::default()
+        };
+        update_card_config(&path, "FEDCBA9876543210", relinked).expect("link again");
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -487,6 +628,7 @@ mod tests {
                 company_name: None,
                 company_address: None,
                 last_auth: None,
+                ..Default::default()
             },
         );
         save_config(&path, &cfg).expect("save");

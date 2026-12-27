@@ -4,6 +4,7 @@ import {
   readerModelName,
   readerGroupId,
   needsAttention,
+  mismatchedNumber,
   matchesSearch,
   matchesStatus,
   authLine,
@@ -305,6 +306,34 @@ function entry(over: Partial<CardEntry> = {}): CardEntry {
     ...over,
   }
 }
+
+describe('mismatchedNumber', () => {
+  const withNumber = (number_on_card: string | null) =>
+    entry({ card: { name: 'Baltic #1', iccid: 'AB12', number_on_card } })
+
+  it('is the number the card reports when it differs from the configured one', () => {
+    expect(mismatchedNumber(withNumber('LV10000000000002'))).toBe('LV10000000000002')
+  })
+
+  it('is nothing while the numbers agree or the card was never read', () => {
+    expect(mismatchedNumber(withNumber('LV10000000000001'))).toBeUndefined()
+    expect(mismatchedNumber(withNumber('lv10000000000001'))).toBeUndefined()
+    expect(mismatchedNumber(withNumber(null))).toBeUndefined()
+    expect(mismatchedNumber(entry())).toBeUndefined()
+    expect(
+      mismatchedNumber(entry({ status: 'unlinked', number: '', card: undefined })),
+    ).toBeUndefined()
+  })
+
+  it('puts the card among those needing attention and names the problem in its row', () => {
+    const wrong = withNumber('LV10000000000002')
+    expect(needsAttention(wrong, NOW)).toBe(true)
+    expect(authLine(wrong, NOW)).toEqual({ text: 'wrong card number', tone: 'danger' })
+    // also for a card that is not inserted: the entry is wrong either way
+    expect(needsAttention({ ...wrong, status: 'absent' }, NOW)).toBe(true)
+    expect(needsAttention(withNumber('LV10000000000001'), NOW)).toBe(false)
+  })
+})
 
 describe('needsAttention', () => {
   it('flags expired, soon-expiring and failed-auth cards', () => {

@@ -400,6 +400,14 @@ fn version_is_higher(current: Option<(u8, u8)>, candidate: (u8, u8)) -> bool {
 /// (on a driver card: the holder's surname and first names).
 const COMPANY_EF_IDENTIFICATION_LEN: usize = 65 + 36 + 36 + 2;
 
+/// The `cardNumber` field as a card number, `None` when the bytes are not
+/// one (blank or padded): a value that could never be typed into the
+/// configuration is no evidence of a wrong entry.
+fn number_on_card(field: &[u8]) -> Option<String> {
+    let number = String::from_utf8_lossy(field).trim().to_ascii_uppercase();
+    crate::config::is_valid_card_number(&number).then_some(number)
+}
+
 /// Parses EF_Identification (Annex 1C §2.24 CardIdentification + holder block).
 /// Logs all fields and persists the subset we track (expire, company_name,
 /// company_address) into the card's config if values changed.
@@ -415,8 +423,22 @@ fn parse_ef_identification(client_id: &str, data: &[u8]) {
     if let Some(b) = slice(data, 0, 1) {
         log::info!("  cardIssuingMemberState: 0x{:02X} ({})", b[0], b[0]);
     }
+    // The number the card itself carries: the entry is keyed by the number
+    // the user typed, and nothing else ever checks the two against each other.
+    let number_on_card = slice(data, 1, 16).and_then(number_on_card);
     if let Some(b) = slice(data, 1, 16) {
         log::info!("  cardNumber: \"{}\" (raw={})", ia5(b), hex::encode(b));
+    }
+    if let Some(on_card) = number_on_card
+        .as_deref()
+        .filter(|on_card| !on_card.eq_ignore_ascii_case(client_id))
+    {
+        log::warn!(
+            "{} | card number mismatch: configured as {}, the card reports {}",
+            client_id,
+            client_id,
+            on_card
+        );
     }
     if let Some(b) = slice(data, 17, 36) {
         log::info!("  cardIssuingAuthorityName: {}", name_str(b));
@@ -478,6 +500,9 @@ fn parse_ef_identification(client_id: &str, data: &[u8]) {
         .map(extract_name);
 
     let would_change = new_expire.as_ref().is_some_and(|v| &cfg.expire != v)
+        || number_on_card
+            .as_ref()
+            .is_some_and(|v| cfg.number_on_card.as_ref() != Some(v))
         || new_company_name
             .as_ref()
             .is_some_and(|v| &cfg.company_name != v)
@@ -491,6 +516,11 @@ fn parse_ef_identification(client_id: &str, data: &[u8]) {
     persist_sniffed(client_id, "EF_Identification", move |card| {
         let mut changed = false;
         set_if_changed(&mut card.expire, new_expire, &mut changed);
+        set_if_changed(
+            &mut card.number_on_card,
+            number_on_card.map(Some),
+            &mut changed,
+        );
         set_if_changed(&mut card.company_name, new_company_name, &mut changed);
         set_if_changed(&mut card.company_address, new_company_address, &mut changed);
         changed
@@ -674,7 +704,39 @@ mod tests {
             company_name: None,
             company_address: None,
             last_auth: None,
+            ..Default::default()
         }
+    }
+
+    #[test]
+    fn the_number_on_the_card_is_taken_only_in_the_card_number_format() {
+        assert_eq!(
+            number_on_card(b"AB12345678901200").as_deref(),
+            Some("AB12345678901200")
+        );
+        // lower case is the same number
+        assert_eq!(
+            number_on_card(b"ab12345678901200").as_deref(),
+            Some("AB12345678901200")
+        );
+        // blank, padded or binary: nothing to compare the entry with
+        assert_eq!(number_on_card(b"                "), None);
+        assert_eq!(number_on_card(b"AB1234567890    "), None);
+        assert_eq!(number_on_card(&[0xFF; 16]), None);
+        assert_eq!(number_on_card(&[0x00; 16]), None);
+    }
+
+    #[test]
+    fn a_mismatch_is_a_number_that_differs_beyond_letter_case() {
+        let mut card = blank_card();
+        assert_eq!(card.mismatched_number("AB12345678901200"), None);
+        card.number_on_card = Some("ab12345678901200".to_string());
+        assert_eq!(card.mismatched_number("AB12345678901200"), None);
+        card.number_on_card = Some("AB12345678901201".to_string());
+        assert_eq!(
+            card.mismatched_number("AB12345678901200"),
+            Some("AB12345678901201")
+        );
     }
 
     #[test]

@@ -2,6 +2,7 @@
 // backend payload, and whether a save has to reconnect. Pure functions, so
 // they are unit tested without mounting the dialog.
 
+import { parseExpiryWarnDays } from './expirySetting'
 import {
   TBA_IDENT_REGEXP,
   parseThemeMode,
@@ -78,6 +79,9 @@ export interface ServerSettingsSeed {
   identTail: string
   betaUpdates: boolean
   autoInstallUpdates: boolean
+  /** Operating system notifications; on unless the payload switches them off. */
+  osNotifications: boolean
+  expiryWarnDays: number
   authUsername: string
   authPassword: string
   authEnabled: boolean
@@ -96,6 +100,8 @@ export function parseServerSettings(payload: GlobalConfigServerPayload): ServerS
     identTail: identTail(payload.ident),
     betaUpdates: payload.beta_updates === 'true',
     autoInstallUpdates: payload.auto_install_updates === 'true',
+    osNotifications: payload.os_notifications !== 'false',
+    expiryWarnDays: parseExpiryWarnDays(payload.expiry_warn_days),
     authUsername: payload.auth_username ?? '',
     authPassword: payload.auth_password ?? '',
     authEnabled: payload.auth_enabled === 'true',
@@ -118,7 +124,7 @@ export interface SettingsEditState {
 
 /** The parts of the form a backend payload may overwrite. */
 export interface SeedScope {
-  /** Address, TLS, ident and the update switches. */
+  /** Address, TLS, ident, the update switches and the notifications switch. */
   server: boolean
   /** Username and password. */
   credentials: boolean

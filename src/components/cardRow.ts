@@ -3,14 +3,15 @@
 // are unit tested without mounting the row.
 
 import { formatAuthDate, formatCardMeta, formatExpire } from './cardFormatters'
+import { expiryWarnDays } from './expirySetting'
 import {
   authLine,
   daysToExpiry,
   expiryLine,
   faultDetail,
   isAwaitingServer,
+  mismatchedNumber,
   unservedDetail,
-  EXPIRY_WARN_DAYS,
   type CardEntry,
   type CardStatus,
   type LinkableCard,
@@ -64,7 +65,7 @@ export function tileTip(entry: CardEntry, now: number): string {
 export function expirySuffix(days: number | null): string {
   if (days === null) return ''
   if (days < 0) return ' · expired'
-  return days <= EXPIRY_WARN_DAYS ? ` · in ${days} d` : ''
+  return days <= expiryWarnDays.value ? ` · in ${days} d` : ''
 }
 
 export interface CardFact {
@@ -78,8 +79,10 @@ export function cardFacts(entry: CardEntry, now: number): CardFact[] {
   const card = entry.card
   const days = daysToExpiry(entry, now)
   const last = card?.last_auth
+  const onCard = mismatchedNumber(entry)
   const out: CardFact[] = [
     { k: 'Card number', v: entry.number },
+    ...(onCard ? [{ k: 'Number on the card', v: onCard, tone: 'danger' as const }] : []),
     {
       k: 'ICCID',
       v: entry.iccid || 'not linked yet',
@@ -91,7 +94,7 @@ export function cardFacts(entry: CardEntry, now: number): CardFact[] {
     {
       k: 'Expires',
       v: expiryLine(entry, now).text ? formatExpire(card?.expire) + expirySuffix(days) : '—',
-      ...(days !== null && days <= EXPIRY_WARN_DAYS ? { tone: 'danger' as const } : {}),
+      ...(days !== null && days <= expiryWarnDays.value ? { tone: 'danger' as const } : {}),
     },
     {
       k: 'Last auth',
@@ -122,6 +125,23 @@ export function removeText(entry: CardEntry): string {
   return entry.status === 'absent'
     ? `Remove ${entry.number} from the configuration?`
     : `Remove ${entry.number} from the configuration? Its session will be closed.`
+}
+
+/** The question of the unlink confirmation. */
+export function unlinkText(entry: CardEntry): string {
+  return entry.status === 'absent'
+    ? `Unlink the physical card from ${entry.number}? The entry keeps its name and can be linked to another card.`
+    : `Unlink the physical card from ${entry.number}? Its session will be closed and the card will be listed as unknown.`
+}
+
+/**
+ * What a card reporting another number means and what to do about it; ''
+ * while the configured number and the one on the card agree.
+ */
+export function mismatchText(entry: CardEntry): string {
+  const onCard = mismatchedNumber(entry)
+  if (!onCard) return ''
+  return `This card reports the number ${onCard}, but it is configured as ${entry.number}, and the server takes it for ${entry.number}. Unlink it, then link it under ${onCard}.`
 }
 
 /** The linkable cards whose name, number or company contains the search text. */

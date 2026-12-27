@@ -126,6 +126,7 @@
           :cards="cards"
           :save="save"
           :remove="remove"
+          :unlink="unlink"
           @toggle="toggleGroup(v.group.id, !v.open)"
           @show-all="showAll[v.group.id] = true"
           @row-toggle="(key) => (openRow = openRow === key ? null : key)"
@@ -225,6 +226,7 @@ const props = defineProps<{
   cards: Record<string, SmartCard>
   save: (number: string, data: SmartCard) => Promise<boolean>
   remove: (number: string) => Promise<boolean>
+  unlink: (number: string) => Promise<boolean>
 }>()
 
 const SORT_OPTIONS: { value: SortKey; label: string }[] = [

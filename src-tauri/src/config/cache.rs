@@ -25,6 +25,8 @@ pub struct CacheConfigData {
     pub appearance: Option<AppearanceConfig>,
     pub beta_updates: Option<bool>,
     pub auto_install_updates: Option<bool>,
+    pub os_notifications: Option<bool>,
+    pub expiry_warn_days: Option<u16>,
     pub debug_log_until: Option<u64>,
     pub sync: Option<SyncState>,
 }
@@ -141,6 +143,21 @@ pub fn auto_install_updates() -> bool {
     cache_guard().auto_install_updates.unwrap_or(false)
 }
 
+/// Whether the operating system notifications are shown (absent: shown).
+pub fn os_notifications() -> bool {
+    cache_guard().os_notifications.unwrap_or(true)
+}
+
+/// Days before its expiry a card starts to need attention.
+pub fn expiry_warn_days() -> u16 {
+    super::types::expiry_warn_days_of(cache_guard().expiry_warn_days)
+}
+
+/// A copy of the card list, for the station health.
+pub fn cards_snapshot() -> HashMap<String, CardConfig> {
+    cache_guard().cards.clone()
+}
+
 /// Replaces the cache with a configuration just loaded or saved: the
 /// connections, the card sessions and the UI read it from here.
 pub(super) fn load_config_to_cache(config: &ConfigurationFile) {
@@ -154,6 +171,8 @@ pub(super) fn load_config_to_cache(config: &ConfigurationFile) {
         appearance: config.appearance.clone(),
         beta_updates: config.beta_updates,
         auto_install_updates: config.auto_install_updates,
+        os_notifications: config.os_notifications,
+        expiry_warn_days: config.expiry_warn_days,
         debug_log_until: config.debug_log_until,
         sync: config.sync.clone(),
     };

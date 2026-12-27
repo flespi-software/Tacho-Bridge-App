@@ -78,6 +78,7 @@ import {
   type GlobalConfigServerPayload,
 } from '@/components/models'
 import { themeToDark } from '@/components/serverSettings'
+import { expiryWarnDays, parseExpiryWarnDays } from '@/components/expirySetting'
 import { invoke } from '@tauri-apps/api/core'
 import ServerConfigDialog from '@/components/ServerConfigDialog.vue'
 import CredentialsPromptDialog from '@/components/CredentialsPromptDialog.vue'
@@ -152,6 +153,8 @@ function handleGlobalConfigServer(raw: unknown): void {
   serverConfig.value = payload
   const theme = parseThemeMode(payload.dark_theme)
   if (theme) $q.dark.set(themeToDark(theme))
+  // The card board reads the period from here on every evaluation.
+  expiryWarnDays.value = parseExpiryWarnDays(payload.expiry_warn_days)
   serverHost.value = payload.host ?? ''
   serverIdent.value = payload.ident ?? ''
   showNoServerPrompt(serverHost.value.trim() === '')

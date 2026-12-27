@@ -776,7 +776,7 @@ impl CardSession {
 
         // A success needs the closing reset and card check done, as the rack
         // path judges a session by its closing exchange.
-        self.record_auth_result(verified);
+        self.record_auth_result(verified, "card_reset_failed");
 
         // Session closed cleanly and the card was just reset: it holds no
         // session state, and the UI indicator is cleared by the emit above. A
@@ -837,7 +837,7 @@ impl CardSession {
 
         // A previous session that ran APDUs but never got its `finish` was
         // aborted mid-flow.
-        self.record_auth_result(false);
+        self.record_auth_result(false, "not_finished");
 
         // A card left mid-authentication does not answer a new session
         // correctly until it is reset.
@@ -901,13 +901,22 @@ impl CardSession {
     /// Persists the result of a session that ran APDUs, once: a success when
     /// its latest exchange got a reply and `closed_ok`. A session that never
     /// reached the card (a bare finish, a failed start) authenticated nothing.
-    /// Detached: the config write must not park the bridge on disk I/O
-    /// between `finish` and our reply.
-    fn record_auth_result(&mut self, closed_ok: bool) {
+    /// `not_closed` names what kept the session from closing, for the
+    /// history of the card. Detached: the config write must not park the
+    /// bridge on disk I/O between `finish` and our reply.
+    fn record_auth_result(&mut self, closed_ok: bool, not_closed: &'static str) {
         if let Some(exchange_ok) = self.last_exchange_ok.take() {
+            let why = if !exchange_ok {
+                Some("no_card_reply")
+            } else if !closed_ok {
+                Some(not_closed)
+            } else {
+                None
+            };
             crate::config::record_auth_result_detached(
                 &self.client_id,
                 exchange_ok && closed_ok,
+                why,
                 &self.log_header,
             );
         }

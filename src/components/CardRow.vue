@@ -129,6 +129,19 @@
         />
       </div>
 
+      <!-- A card in a rack: find its slot by its indicator, from the row. -->
+      <div v-if="canBlink">
+        <q-btn
+          flat
+          dense
+          no-caps
+          color="primary"
+          icon="mdi-lightbulb-on-outline"
+          :label="`Blink slot ${entry.slotLabel} on the rack`"
+          @click="emit('blink')"
+        />
+      </div>
+
       <!-- Card in a slot in error that was never identified: nothing to link
            or rename, only what went wrong and what to do about it. -->
       <div v-if="unread" class="cb-panel__text">
@@ -136,14 +149,32 @@
         Reinsert the card or move it to another slot; the app keeps retrying meanwhile.
       </div>
 
-      <!-- Configured card: details, rename, remove -->
+      <!-- Configured card: details, rename, unlink, remove -->
       <template v-else-if="!unlinked">
+        <div v-if="mismatch" class="cb-confirm" role="alert">{{ mismatch }}</div>
         <div class="cb-facts">
           <div v-for="f in facts" :key="f.k" class="cb-fact">
             <span class="cb-fact__k">{{ f.k }}</span>
             <span class="cb-fact__v" :class="f.tone ? `cb-tone--${f.tone}` : ''" :title="f.v">{{
               f.v
             }}</span>
+          </div>
+        </div>
+
+        <!-- The latest authentications: whether a failure is a one-off. -->
+        <div v-if="history.length > 1" class="cb-history">
+          <div class="cb-history__head">
+            <span class="cb-fact__k">Recent authentications</span>
+            <span class="cb-fact__k">{{ historySummary }}</span>
+          </div>
+          <div
+            v-for="h in history"
+            :key="h.key"
+            class="cb-history__line"
+            :class="{ 'cb-tone--danger': !h.ok }"
+          >
+            <span class="cb-mono">{{ h.when }}</span>
+            <span>{{ h.text }}</span>
           </div>
         </div>
 
@@ -170,7 +201,25 @@
             />
           </div>
 
-          <div v-if="!confirming">
+          <div v-if="!confirming" class="row items-center cb-panel__actions">
+            <!-- Unlink keeps the entry and frees the physical card: the way
+                 out of a card linked under the wrong number. -->
+            <q-btn
+              v-if="entry.card.iccid"
+              outline
+              rounded
+              no-caps
+              dense
+              class="q-px-md"
+              label="Unlink"
+              :disable="busy"
+              @click="confirming = 'unlink'"
+            >
+              <q-tooltip max-width="280px">
+                Keeps this entry and its name, and frees the physical card to be linked under
+                another number
+              </q-tooltip>
+            </q-btn>
             <q-btn
               outline
               rounded
@@ -179,11 +228,11 @@
               class="cb-btn-danger q-px-md"
               label="Remove"
               :disable="busy"
-              @click="confirming = true"
+              @click="confirming = 'remove'"
             />
           </div>
           <div v-else class="cb-confirm row no-wrap items-center">
-            <span class="col">{{ removeText }}</span>
+            <span class="col">{{ confirming === 'remove' ? removeText : unlinkText }}</span>
             <q-btn
               flat
               rounded
@@ -191,7 +240,7 @@
               dense
               class="q-px-sm"
               label="Cancel"
-              @click="confirming = false"
+              @click="confirming = null"
             />
             <q-btn
               unelevated
@@ -200,9 +249,9 @@
               dense
               color="negative"
               class="q-px-md"
-              label="Remove"
-              :loading="busy && action === 'remove'"
-              @click="doRemove"
+              :label="confirming === 'remove' ? 'Remove' : 'Unlink'"
+              :loading="busy && action === confirming"
+              @click="confirming === 'remove' ? doRemove() : doUnlink()"
             />
           </div>
         </template>
@@ -342,12 +391,15 @@ import {
   cardFacts,
   cardIdentity,
   filterLinkable,
+  mismatchText,
   removeText as removeQuestion,
+  unlinkText as unlinkQuestion,
   rowSub as rowSubText,
   rowTitle as rowTitleText,
   statusLabel,
   tileTip as tileTipText,
 } from './cardRow'
+import { authHistoryLines, authHistorySummary } from './authHistory'
 import { notifySuccess, TOAST_SHORT } from '@/composables/notify'
 
 const props = defineProps<{
@@ -360,11 +412,15 @@ const props = defineProps<{
   // to the user by the caller.
   save: (number: string, data: SmartCard) => Promise<boolean>
   remove: (number: string) => Promise<boolean>
+  unlink: (number: string) => Promise<boolean>
+  /** The card sits in a rack slot whose indicator can be blinked. */
+  canBlink?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'toggle'): void
   (e: 'close'): void
+  (e: 'blink'): void
 }>()
 
 const unlinked = computed(() => props.entry.status === 'unlinked')
@@ -393,17 +449,20 @@ const note = computed(() => tileLine(props.entry, props.now))
 const attention = computed(() => needsAttention(props.entry, props.now))
 const tileTip = computed(() => tileTipText(props.entry, props.now))
 const facts = computed(() => cardFacts(props.entry, props.now))
+const mismatch = computed(() => mismatchText(props.entry))
+const history = computed(() => authHistoryLines(props.entry.card))
+const historySummary = computed(() => authHistorySummary(props.entry.card))
 
 // Panel state, reset every time the row opens (see the watch below).
 const draft = ref('')
-const confirming = ref(false)
+const confirming = ref<'remove' | 'unlink' | null>(null)
 const tab = ref<'existing' | 'new'>('existing')
 const linkQuery = ref<string | null>('')
 const linkPick = ref<string | null>(null)
 const newNumber = ref('')
 const newName = ref('')
 const busy = ref(false)
-const action = ref<'rename' | 'remove' | 'link' | 'add' | null>(null)
+const action = ref<'rename' | 'remove' | 'unlink' | 'link' | 'add' | null>(null)
 
 const linkable = computed(() => linkableCards(props.cards))
 const linkShown = computed(() => filterLinkable(linkable.value, linkQuery.value))
@@ -421,7 +480,7 @@ watch(
   ([open]) => {
     if (!open) return
     draft.value = props.entry.name
-    confirming.value = false
+    confirming.value = null
     tab.value = linkable.value.length ? 'existing' : 'new'
     linkQuery.value = ''
     linkPick.value = linkable.value[0]?.number ?? null
@@ -466,12 +525,22 @@ async function doRemove(): Promise<void> {
   const number = props.entry.number
   const ok = await run('remove', () => props.remove(number))
   if (!ok) return
-  confirming.value = false
+  confirming.value = null
   emit('close')
   notifySuccess(`Card ${number} removed from the configuration`, TOAST_SHORT)
 }
 
+async function doUnlink(): Promise<void> {
+  const number = props.entry.number
+  const ok = await run('unlink', () => props.unlink(number))
+  if (!ok) return
+  confirming.value = null
+  emit('close')
+  notifySuccess(`Card ${number} unlinked from its physical card`, TOAST_SHORT)
+}
+
 const removeText = computed(() => removeQuestion(props.entry))
+const unlinkText = computed(() => unlinkQuestion(props.entry))
 
 async function doLink(): Promise<void> {
   const pick = linkable.value.find((c) => c.number === linkPick.value)

@@ -5,6 +5,7 @@
     :cards="state.cards"
     :save="saveCardNumber"
     :remove="removeCard"
+    :unlink="unlinkPhysicalCard"
   />
 </template>
 <script setup lang="ts">
@@ -91,6 +92,19 @@ const removeCard = async (cardNumber: string): Promise<boolean> => {
   }
 }
 
+// Cuts a card entry loose from its physical card; resolves to whether it was
+// done. The entry stays, so the backend's config event carries it without ICCID.
+const unlinkPhysicalCard = async (cardNumber: string): Promise<boolean> => {
+  try {
+    await invoke('unlink_card', { cardnumber: cardNumber })
+    return true
+  } catch (error) {
+    console.error('Failed to unlink card:', error)
+    notifyError(`Failed to unlink card ${cardNumber}`, error, TOAST_LONG)
+    return false
+  }
+}
+
 function handleCardConfigUpdated(raw: unknown): void {
   if (!isCardConfigPayload(raw)) {
     console.warn('global-card-config-updated: ignoring malformed payload', raw)
@@ -99,6 +113,9 @@ function handleCardConfigUpdated(raw: unknown): void {
 
   if (raw.content) {
     state.cards[raw.card_number] = { ...raw.content }
+    // An entry without ICCID is no card in a reader: one just unlinked
+    // leaves its reader row to the physical card, which is unknown now.
+    if (!raw.content.iccid) unlinkCard(state.readers, raw.card_number)
   } else {
     delete state.cards[raw.card_number]
     unlinkCard(state.readers, raw.card_number)

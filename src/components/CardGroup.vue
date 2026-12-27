@@ -116,6 +116,9 @@
           :cards="cards"
           :save="save"
           :remove="remove"
+          :unlink="unlink"
+          :can-blink="canBlinkEntry(group, e)"
+          @blink="blinkSlot = e.slot"
           @toggle="emit('row-toggle', e.key)"
           @close="emit('row-close', e.key)"
         />
@@ -158,6 +161,7 @@ import {
   type SlotCell,
 } from './cardBoard'
 import {
+  canBlinkEntry,
   canBlinkSlot,
   groupCountLine,
   groupEmptyText,
@@ -184,6 +188,7 @@ const props = defineProps<{
   cards: Record<string, SmartCard>
   save: (number: string, data: SmartCard) => Promise<boolean>
   remove: (number: string) => Promise<boolean>
+  unlink: (number: string) => Promise<boolean>
 }>()
 
 const emit = defineEmits<{

@@ -13,15 +13,13 @@ import {
   type SmartCard,
 } from './models'
 import { formatExpire } from './cardFormatters'
+import { expiryWarnDays } from './expirySetting'
 import { plural } from './plural'
 
 /** Company smart card number: 16 alphanumeric uppercase characters. */
 export const CARD_NUMBER_REGEXP = /^[A-Z0-9]{16}$/
 
 const DAY_MS = 86_400_000
-
-/** Expiry this close (or already past) puts a card in the Attention filter. */
-export const EXPIRY_WARN_DAYS = 30
 
 /**
  * State of one row:
@@ -476,15 +474,28 @@ export function daysToExpiry(entry: CardEntry, now: number): number | null {
 }
 
 /**
+ * The number the card itself reports, when it is not the number it is
+ * configured under: the server then takes the card for another one.
+ * Undefined while the two agree or the card has not been read yet.
+ */
+export function mismatchedNumber(entry: CardEntry): string | undefined {
+  const onCard = entry.card?.number_on_card
+  if (!onCard || !entry.number) return undefined
+  return onCard.toUpperCase() === entry.number.toUpperCase() ? undefined : onCard
+}
+
+/**
  * The card needs a look: its slot is in error, the server refuses to serve
- * it, it is expired or expires soon, or its last authentication failed.
+ * it, it reports another card number than it is configured under, it is
+ * expired or expires soon, or its last authentication failed.
  */
 export function needsAttention(entry: CardEntry, now: number): boolean {
   if (entry.fault !== undefined) return true
   if (entry.unserved !== undefined && !isAwaitingServer(entry.unserved)) return true
   if (entry.status === 'unlinked' || entry.status === 'empty') return false
+  if (mismatchedNumber(entry) !== undefined) return true
   const days = daysToExpiry(entry, now)
-  if (days !== null && days <= EXPIRY_WARN_DAYS) return true
+  if (days !== null && days <= expiryWarnDays.value) return true
   return entry.card?.last_auth?.[1] === false
 }
 
@@ -557,6 +568,8 @@ export function authLine(entry: CardEntry, now: number): ToneText {
   if (entry.rackDown) return { text: 'rack disconnected', tone: 'danger' }
   if (entry.status === 'active') return { text: 'authenticating…', tone: 'active' }
   if (entry.fault !== undefined) return { text: faultShort(entry.fault), tone: 'danger' }
+  // Ahead of the server's refusal: a wrong number is what the server refuses.
+  if (mismatchedNumber(entry) !== undefined) return { text: 'wrong card number', tone: 'danger' }
   if (entry.unserved !== undefined)
     return {
       text: unservedShort(entry.unserved),
@@ -581,7 +594,7 @@ export function expiryLine(entry: CardEntry, now: number): ToneText {
     return { text: '', tone: 'muted' }
   const date = formatExpire(entry.card?.expire)
   if (days < 0) return { text: `expired ${date}`, tone: 'danger' }
-  if (days <= EXPIRY_WARN_DAYS) return { text: `expires in ${days} d`, tone: 'warn' }
+  if (days <= expiryWarnDays.value) return { text: `expires in ${days} d`, tone: 'warn' }
   return { text: `exp ${date}`, tone: 'muted' }
 }
 
@@ -598,7 +611,7 @@ export function tileLine(entry: CardEntry, now: number): ToneText {
   }
   const session = authLine(entry, now)
   const days = daysToExpiry(entry, now)
-  if (days !== null && days <= EXPIRY_WARN_DAYS) {
+  if (days !== null && days <= expiryWarnDays.value) {
     const expiry = expiryLine(entry, now)
     if (expiry.tone === 'danger' || session.tone !== 'danger') return expiry
   }

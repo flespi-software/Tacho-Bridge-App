@@ -693,7 +693,12 @@ fn show_card_activity(iccid: &str, finish: Option<bool>) {
 /// failed session, not an authenticated card. Detached — the config write must not park the
 /// serial bridge before the reply.
 fn record_card_auth(card_number: &str, exchange: &SerialExchange, log_header: &str) {
-    crate::config::record_auth_result_detached(card_number, exchange.err.is_empty(), log_header);
+    crate::config::record_auth_result_detached(
+        card_number,
+        exchange.err.is_empty(),
+        Some(exchange.err).filter(|err| !err.is_empty()),
+        log_header,
+    );
 }
 
 /// A reply with an error code and no data, ready to publish on `resp_topic`.

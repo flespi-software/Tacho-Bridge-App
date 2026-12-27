@@ -253,6 +253,7 @@ fn merge_synced_cards(
                         company_name: None,
                         company_address: None,
                         last_auth: None,
+                        ..Default::default()
                     },
                 );
             }

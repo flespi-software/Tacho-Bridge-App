@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { buildGroups, summarize, type CardEntry, type CardGroup, type SlotCell } from './cardBoard'
 import {
+  canBlinkEntry,
   canBlinkSlot,
   groupCountLine,
   groupEmptyText,
@@ -95,6 +96,41 @@ describe('canBlinkSlot', () => {
 
   it('refuses every slot of a disconnected rack', () => {
     expect(canBlinkSlot(rackGroup({ connected: false }), cell())).toBe(false)
+  })
+})
+
+describe('canBlinkEntry', () => {
+  const row = (over: Partial<CardEntry> = {}): CardEntry => ({
+    key: 'k',
+    groupId: 'rack:r1',
+    slot: 5,
+    slotLabel: '005',
+    place: 'Rack, slot 005',
+    status: 'online',
+    iccid: '01',
+    number: 'AAAA000000000001',
+    name: 'A',
+    rackDown: false,
+    ...over,
+  })
+
+  it('offers the slot of any card of a connected rack that is not authenticating', () => {
+    const group = rackGroup()
+    for (const status of ['online', 'offline', 'unlinked', 'error'] as const) {
+      expect(canBlinkEntry(group, row({ status }))).toBe(true)
+    }
+    expect(canBlinkEntry(group, row({ status: 'active' }))).toBe(false)
+  })
+
+  it('offers nothing in a disconnected rack or outside a rack', () => {
+    expect(canBlinkEntry(rackGroup({ connected: false }), row())).toBe(false)
+    const readers = buildGroups(
+      [{ name: 'ACS ACR39U 00', status: 'PRESENT', iccid: '01', card_number: 'AAAA000000000001' }],
+      [],
+      CARDS,
+    )[0]
+    expect(readers).toBeDefined()
+    if (readers) expect(canBlinkEntry(readers, row())).toBe(false)
   })
 })
 

@@ -168,6 +168,25 @@
               Recommended for unattended machines with a card rack.
             </q-tooltip>
           </q-toggle>
+          <q-toggle v-model="osNotifications" label="System notifications" dense class="q-mb-sm">
+            <q-tooltip anchor="bottom middle" self="top middle" max-width="320px">
+              Shows a notification of the operating system when the server connection is lost for 5
+              minutes, a card rack disconnects, a card authentication fails or a card is about to
+              expire. The tray icon shows the same state at a glance.
+            </q-tooltip>
+          </q-toggle>
+          <q-select
+            v-model="expiryWarnDays"
+            :options="expiryOptions"
+            label="Warn about a card expiry"
+            hint="How long before the expiry date a card is marked and reported"
+            outlined
+            dense
+            emit-value
+            map-options
+            class="q-mb-md"
+            style="max-width: 320px"
+          />
         </q-card-section>
 
         <q-separator inset />
@@ -336,6 +355,7 @@ import { useQuasar } from 'quasar'
 import { ref, computed, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { notifyError, notifyWarn, notifySuccess, TOAST_SHORT } from '@/composables/notify'
+import { EXPIRY_WARN_DAYS_DEFAULT, expiryWarnOptions } from '@/components/expirySetting'
 import type { GlobalConfigServerPayload, ThemeMode } from '@/components/models'
 import { parseChangelog, type ChangelogSection } from '@/components/changelog'
 import {
@@ -441,6 +461,12 @@ const betaUpdates = ref(false)
 // Unattended updates: the backend checks hourly and installs on its own,
 // restarting the app during a pause in card activity.
 const autoInstallUpdates = ref(false)
+// Operating system notifications about what goes wrong while the window is
+// hidden. Saved with the dialog, like the update switches.
+const osNotifications = ref(true)
+// How long before its expiry a card starts to need attention.
+const expiryWarnDays = ref(EXPIRY_WARN_DAYS_DEFAULT)
+const expiryOptions = computed(() => expiryWarnOptions(expiryWarnDays.value))
 
 // Launch at login. The OS registration is the source of truth (no config
 // field): the state is read on every dialog open and the toggle applies
@@ -599,6 +625,8 @@ const saveServerConfig = async () => {
       theme,
       betaUpdates: betaUpdates.value,
       autoInstallUpdates: autoInstallUpdates.value,
+      osNotifications: osNotifications.value,
+      expiryWarnDays: expiryWarnDays.value,
     })
     if (!ok) {
       throw new Error('the backend could not persist the settings')
@@ -678,6 +706,8 @@ function seedFromPayload(payload: GlobalConfigServerPayload, force: boolean) {
     ident.value = seed.identTail
     betaUpdates.value = seed.betaUpdates
     autoInstallUpdates.value = seed.autoInstallUpdates
+    osNotifications.value = seed.osNotifications
+    expiryWarnDays.value = seed.expiryWarnDays
   }
   if (scope.credentials) {
     authUsername.value = seed.authUsername

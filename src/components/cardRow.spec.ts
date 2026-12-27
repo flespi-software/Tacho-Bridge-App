@@ -6,11 +6,13 @@ import {
   cardIdentity,
   expirySuffix,
   filterLinkable,
+  mismatchText,
   removeText,
   rowSub,
   rowTitle,
   statusLabel,
   tileTip,
+  unlinkText,
 } from './cardRow'
 
 const NOW = Date.UTC(2026, 9, 28, 12, 0, 0)
@@ -219,6 +221,38 @@ describe('cardFacts', () => {
       v: 'The server has not confirmed this card yet.',
     })
     expect(fact(entry(), 'Server')).toBeUndefined()
+  })
+})
+
+describe('a card reporting another number', () => {
+  const wrong = entry({
+    card: { name: 'Baltic #1', iccid: 'AB12', number_on_card: 'LV10000000000002' },
+  })
+
+  it('lists the number on the card right under the configured one', () => {
+    expect(cardFacts(wrong, NOW).slice(0, 2)).toEqual([
+      { k: 'Card number', v: 'LV10000000000001' },
+      { k: 'Number on the card', v: 'LV10000000000002', tone: 'danger' },
+    ])
+    expect(fact(entry(), 'Number on the card')).toBeUndefined()
+  })
+
+  it('explains the mismatch and the way out', () => {
+    expect(mismatchText(wrong)).toBe(
+      'This card reports the number LV10000000000002, but it is configured as LV10000000000001, and the server takes it for LV10000000000001. Unlink it, then link it under LV10000000000002.',
+    )
+    expect(mismatchText(entry())).toBe('')
+  })
+})
+
+describe('unlinkText', () => {
+  it('tells what happens to the card, inserted or not', () => {
+    expect(unlinkText(entry({ status: 'absent' }))).toBe(
+      'Unlink the physical card from LV10000000000001? The entry keeps its name and can be linked to another card.',
+    )
+    expect(unlinkText(entry({ status: 'online' }))).toBe(
+      'Unlink the physical card from LV10000000000001? Its session will be closed and the card will be listed as unknown.',
+    )
   })
 })
 

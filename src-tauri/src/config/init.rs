@@ -64,9 +64,14 @@ fn salvage_config(contents: &str) -> ConfigurationFile {
     for (key, slot) in [
         ("beta_updates", &mut config.beta_updates),
         ("auto_install_updates", &mut config.auto_install_updates),
+        ("os_notifications", &mut config.os_notifications),
     ] {
         *slot = root.get(key).and_then(|v| v.as_bool());
     }
+    config.expiry_warn_days = root
+        .get("expiry_warn_days")
+        .and_then(|v| v.as_u64())
+        .and_then(|days| u16::try_from(days).ok());
     config
 }
 
