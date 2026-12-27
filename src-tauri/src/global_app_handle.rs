@@ -45,6 +45,8 @@ pub fn get_app_handle() -> Option<AppHandle> {
 /// window not built yet, or already torn down) is always a warning rather than
 /// a silent drop.
 fn emit_to_frontend<P: Serialize + Clone>(event_name: &str, payload: P) {
+    // Whatever the window is told about may change the station health.
+    crate::health::touch();
     let Some(app_handle) = get_app_handle() else {
         if !HEADLESS.load(Ordering::Relaxed) {
             log::warn!("emit '{}' skipped: app handle not set", event_name);
@@ -214,6 +216,11 @@ pub fn any_reader_authenticating() -> bool {
     crate::lock(&READER_STATES)
         .values()
         .any(|state| state.authentication == Some(true))
+}
+
+/// The last reported state of every reader, for the station health.
+pub fn reader_states_snapshot() -> Vec<TachoState> {
+    crate::lock(&READER_STATES).values().cloned().collect()
 }
 
 /// Re-emits the last reported state of every reader (`global-cards-sync`).
@@ -413,6 +420,16 @@ pub fn emit_current_app_connection() {
     emit_to_frontend("app-connection-status", APP_ONLINE.load(Ordering::SeqCst));
     emit_to_frontend("app-connection-refused", lock_app_refused().clone());
     emit_to_frontend("tls-failure", crate::lock(&TLS_FAILURE).clone());
+}
+
+/// The app connection for the station health: whether it is up, and whether
+/// the server refuses it.
+pub fn app_link_snapshot() -> (bool, bool) {
+    let _order = crate::lock(&APP_STATUS_ORDER);
+    (
+        APP_ONLINE.load(Ordering::SeqCst),
+        lock_app_refused().is_some(),
+    )
 }
 
 /// Frontend pull of the cached app connection status — covers the race where
@@ -626,6 +643,11 @@ pub fn rack_mark_scan_started(rack_id: &str) {
         }
         _ => false,
     });
+}
+
+/// The last known state of every rack, for the station health.
+pub fn rack_states_snapshot() -> Vec<RackState> {
+    crate::lock(&RACK_STATES).values().cloned().collect()
 }
 
 /// Re-emits the cached rack list to the frontend, if any. Called on

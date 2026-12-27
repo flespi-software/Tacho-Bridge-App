@@ -52,9 +52,14 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 tauri-plugin-single-instance = "2"
 # Self-update from GitHub releases (latest.json + minisign-signed artifacts).
 tauri-plugin-updater = "2"
+# The release manifest read by a headless run (it has no updater): the HTTP
+# client and the version type the updater plugin already builds.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+semver = "1"
 tauri-plugin-autostart = "2.5.1"
 # Tachograph `Name` fields (company name/address) carry an ISO 8859 code page.
 encoding_rs = "0.8"
+tauri-plugin-notification = "2"
 
 # Windows only: the serial-port layer there reports the FTDI driver's strings,
 # not the device's own USB descriptors. nusb reads the real iProduct/serial

@@ -10,6 +10,7 @@ mod credentials; // MQTT credentials: settings/prompt command and the set_creden
 mod debug_log; // Extended debug log switched by the server (debug_log command).
 mod global_app_handle; // Global access to app state and emitters.
 mod headless; // Windowless run: the backend alone, without Tauri.
+mod health; // Station health for the tray, the OS notifications and the server report.
 mod instance; // One backend per user: the lock shared by the window and headless runs.
 mod logger; // Logging functionality.
 mod logs_upload; // Log upload to the server (fetch_logs command).
@@ -17,12 +18,11 @@ mod mqtt; // MQTT communication.
 mod server_address; // Server address change pushed by the server (set_server command).
 mod shutdown; // Exit preparation and progress, without blocking the UI.
 mod smart_card; // PCSC module for smart card operations.
+mod tray; // System tray icon: menu and the station health at a glance.
 mod updater; // Self-update from GitHub releases.
 
 // ───── External Crates ─────
 use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{async_runtime, Listener, Manager, RunEvent, WindowEvent}; // Tauri application framework and async runtime.
 
 /// Locks a std mutex, recovering it from poisoning: a panic in one holder must
@@ -79,7 +79,7 @@ async fn autostart_set(app: tauri::AppHandle, enabled: bool) -> Result<(), Strin
 }
 
 /// Brings the main window back from the tray / hidden state.
-fn show_main_window(app: &tauri::AppHandle) {
+pub(crate) fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
@@ -205,6 +205,11 @@ fn initialize_backend(app_handle: Option<tauri::AppHandle>) {
     async_runtime::spawn(async move {
         updater::check_for_updates(updater_handle).await;
     });
+
+    // The tray and the operating system notifications follow the station
+    // health: what goes wrong while the window is hidden must still be seen.
+    let health_handle = app_handle.clone();
+    supervise("health_loop", move || health::run(health_handle.clone()));
 
     // Unattended update loop: idle while the setting is off, otherwise checks
     // hourly and installs during a pause in card activity (an install restarts
@@ -335,42 +340,6 @@ where
     });
 }
 
-/// Creates the system tray icon with its Show/Quit menu. Failure is reported
-/// to the caller instead of aborting setup — the app is fully usable without
-/// a tray, closing the window then simply quits as before.
-fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
-    let show_item = MenuItem::with_id(app, "show", "Show Window", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
-
-    let mut tray = TrayIconBuilder::with_id("tba-tray")
-        .tooltip("Tacho Bridge Application")
-        .menu(&tray_menu)
-        // macOS convention is menu on left click; on Windows the left click
-        // restores the window and the menu stays on right click.
-        .show_menu_on_left_click(cfg!(target_os = "macos"))
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => show_main_window(app),
-            "quit" => app.exit(0),
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                show_main_window(tray.app_handle());
-            }
-        });
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
-    }
-    tray.build(app)?;
-    Ok(())
-}
-
 /// Replays the current state into a freshly loaded webview. The backend is
 /// already running (started in setup()): this runs at startup, and again
 /// after every reload or dev hot-reload.
@@ -449,6 +418,7 @@ fn on_main_window_event(window: &tauri::WebviewWindow, event: &WindowEvent) {
     if TRAY_ACTIVE.load(Ordering::SeqCst) {
         let _ = window.hide();
         log::info!("Window hidden to tray; background bridging continues.");
+        tray::hint_window_hidden(window.app_handle());
     } else {
         shutdown::request_exit(window.app_handle().clone(), 0);
     }
@@ -483,6 +453,8 @@ pub fn run() {
             show_main_window(app);
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // Operating system notifications, sent from the backend only (`health`).
+        .plugin(tauri_plugin_notification::init())
         // Launch-at-login support; the `--minimized` argument makes an
         // auto-started instance stay in the tray instead of opening a window.
         .plugin(tauri_plugin_autostart::init(
@@ -518,7 +490,7 @@ pub fn run() {
             // System tray: with it active, closing the window hides the app
             // to the tray and card bridging keeps running in the background.
             if !held_elsewhere {
-                match setup_tray(app) {
+                match tray::setup(app) {
                     Ok(()) => TRAY_ACTIVE.store(true, Ordering::SeqCst),
                     Err(e) => {
                         log::error!("Tray icon unavailable, window close will quit the app: {e}")

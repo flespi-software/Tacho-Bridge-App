@@ -186,6 +186,7 @@ fn settings_report_payload() -> String {
             "saved": auth.saved,
         },
         "sync": crate::cards_sync::report_json(),
+        "health": crate::health::report_json(),
     })
     .to_string()
 }
@@ -268,5 +269,10 @@ mod tests {
         let sync = &report["sync"];
         assert!(sync["rev"].is_u64());
         assert_eq!(sync["hash"].as_str().expect("hash is a string").len(), 64);
+        let health = &report["health"];
+        assert!(health["readers"].is_u64());
+        assert!(health["racks"]["connected"].is_u64());
+        assert!(health["cards"]["inserted"].is_u64());
+        assert!(health["attention"].is_u64());
     }
 }
